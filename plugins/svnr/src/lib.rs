@@ -33,8 +33,6 @@ const SVNR_FLOOR: usize = 7;
 const FFT_SIZE: usize = 1024;
 const HOP_SIZE: usize = 512;
 const BINS: usize = FFT_SIZE / 2 + 1; // 513 frequency bins (DC to Nyquist)
-const LEARN_FRAMES: usize = 280; // ~3 seconds of audio at 48kHz for profiling
-const LOOKAHEAD_SAMPLES: usize = 144; // ~3ms lookahead for transient prediction at 48kHz
 
 // ============================================================================
 // MCRA (Minima Controlled Recursive Averaging) Constants
@@ -138,16 +136,20 @@ struct TkeoDetector {
     history: [f32; 3],
     mean_tkeo: f32,
     spike_density: f32,
+    alpha_mean: f32,
+    alpha_spike: f32,
     pub cii: f32, // Crackle Intensity Index [0.0, 1.0]
 }
 
 impl TkeoDetector {
-    fn new() -> Self {
+    fn new(sample_rate: u32) -> Self {
         Self {
             hp: HighPassFilter::new(),
             history: [0.0; 3],
             mean_tkeo: 0.0001,
             spike_density: 0.0,
+            alpha_mean: 1.0 - (48.0 / sample_rate as f32).max(0.0001).min(1.0),
+            alpha_spike: 1.0 - (4.8 / sample_rate as f32).max(0.00001).min(1.0),
             cii: 0.0,
         }
     }
@@ -159,13 +161,13 @@ impl TkeoDetector {
 
         // TKEO operator: psi(n) = x(n)^2 - x(n-1)*x(n-2)
         let tkeo = (self.history[1] * self.history[1] - self.history[0] * self.history[2]).abs();
-        self.mean_tkeo = 0.999 * self.mean_tkeo + 0.001 * tkeo;
+        self.mean_tkeo = self.alpha_mean * self.mean_tkeo + (1.0 - self.alpha_mean) * tkeo;
 
         let is_spike = tkeo > 15.0 * self.mean_tkeo && tkeo > 0.0001;
 
-        // Slow decay (~500ms window at 48kHz) to track rolling spike density
+        // Slow decay to track rolling spike density
         let spike_val = if is_spike { 1.0_f32 } else { 0.0_f32 };
-        self.spike_density = 0.9999 * self.spike_density + 0.0001 * spike_val;
+        self.spike_density = self.alpha_spike * self.spike_density + (1.0 - self.alpha_spike) * spike_val;
         self.cii = (self.spike_density * 500.0).clamp(0.0, 1.0);
 
         is_spike
@@ -276,10 +278,15 @@ impl McraState {
 // Ensures files are created and stored inside ~/.config/groovedsp
 // ============================================================================
 fn get_config_dir() -> String {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    let path = format!("{}/.config/groovedsp", home);
-    let _ = std::fs::create_dir_all(&path);
-    path
+    let path = directories::ProjectDirs::from("", "", "groovedsp")
+        .map(|dirs| dirs.config_dir().to_path_buf())
+        .unwrap_or_else(|| {
+            let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+            std::path::PathBuf::from(format!("{}/.config/groovedsp", home))
+        });
+    let path_str = path.to_string_lossy().into_owned();
+    let _ = std::fs::create_dir_all(&path_str);
+    path_str
 }
 
 fn get_fingerprint_path() -> String {
@@ -379,10 +386,12 @@ struct ChannelState {
     lookahead_ptr: usize,
     tkeo: TkeoDetector,
     mcra: McraState,
+    fft_in: Vec<Complex32>,
+    mag: Vec<f32>,
 }
 
 impl ChannelState {
-    fn new() -> Self {
+    fn new(sample_rate: u32, lookahead_samples: usize) -> Self {
         Self {
             input_fifo: vec![0.0; FFT_SIZE * 2],
             output_accum: vec![0.0; FFT_SIZE * 2],
@@ -394,12 +403,14 @@ impl ChannelState {
             prev_clean_mag: vec![0.0; BINS],
             transient_hold: 0,
             flux_mean: 0.01,
-            delay_line: vec![0.0; HOP_SIZE + LOOKAHEAD_SAMPLES],
+            delay_line: vec![0.0; HOP_SIZE + lookahead_samples],
             delay_ptr: 0,
-            lookahead_delay: vec![0.0; LOOKAHEAD_SAMPLES],
+            lookahead_delay: vec![0.0; lookahead_samples],
             lookahead_ptr: 0,
-            tkeo: TkeoDetector::new(),
+            tkeo: TkeoDetector::new(sample_rate),
             mcra: McraState::new(),
+            fft_in: vec![Complex32::new(0.0, 0.0); FFT_SIZE],
+            mag: vec![0.0; BINS],
         }
     }
 }
@@ -407,6 +418,7 @@ impl ChannelState {
 struct WriteThreadState {
     write_buffer: Vec<f32>,
     write_pending: bool,
+    status_json: Option<String>,
     thread_should_exit: bool,
 }
 
@@ -416,6 +428,8 @@ struct WriteThreadState {
 // ============================================================================
 struct SvnrPlugin {
     sample_rate: u32,
+    lookahead_samples: usize,
+    learn_frames: usize,
     left: ChannelState,
     right: ChannelState,
 
@@ -527,8 +541,11 @@ extern "C" fn instantiate_svnr(
     _descriptor: *const LADSPA_Descriptor,
     sample_rate: libc::c_ulong,
 ) -> LADSPA_Handle {
-    let mut left = ChannelState::new();
-    let mut right = ChannelState::new();
+    let lookahead_samples = (0.003 * sample_rate as f32).round() as usize;
+    let learn_frames = (3.0 * sample_rate as f32 / HOP_SIZE as f32).round() as usize;
+
+    let mut left = ChannelState::new(sample_rate as u32, lookahead_samples);
+    let mut right = ChannelState::new(sample_rate as u32, lookahead_samples);
 
     // Hann Window setup (satisfies constant-overlap-add constraint)
     let mut window = vec![0.0; FFT_SIZE];
@@ -565,6 +582,7 @@ extern "C" fn instantiate_svnr(
         Mutex::new(WriteThreadState {
             write_buffer: vec![0.0; BINS * 2],
             write_pending: false,
+            status_json: None,
             thread_should_exit: false,
         }),
         Condvar::new(),
@@ -575,26 +593,43 @@ extern "C" fn instantiate_svnr(
         let (lock, cvar) = &*write_state_clone;
         loop {
             let mut state = lock.lock().unwrap();
-            while !state.write_pending && !state.thread_should_exit {
+            while !state.write_pending && state.status_json.is_none() && !state.thread_should_exit {
                 state = cvar.wait(state).unwrap();
             }
             if state.thread_should_exit {
                 break;
             }
 
-            let temp_buffer = state.write_buffer.clone();
-            state.write_pending = false;
+            let temp_buffer = if state.write_pending {
+                state.write_pending = false;
+                Some(state.write_buffer.clone())
+            } else {
+                None
+            };
+            
+            let status_json = state.status_json.take();
             drop(state);
 
-            let f_path = get_fingerprint_path();
-            if let Ok(mut f) = File::create(&f_path) {
-                let bytes: &[u8] = unsafe {
-                    slice::from_raw_parts(temp_buffer.as_ptr() as *const u8, temp_buffer.len() * 4)
-                };
-                if f.write_all(bytes).is_ok() {
-                    println!("[SVNR] Successfully wrote fingerprint to {}", f_path);
-                } else {
-                    eprintln!("[SVNR] Error: Failed to write fingerprint.");
+            if let Some(buf) = &temp_buffer {
+                let f_path = get_fingerprint_path();
+                if let Ok(mut f) = File::create(&f_path) {
+                    let bytes: &[u8] = unsafe {
+                        slice::from_raw_parts(buf.as_ptr() as *const u8, buf.len() * 4)
+                    };
+                    if f.write_all(bytes).is_ok() {
+                        println!("[SVNR] Successfully wrote fingerprint to {}", f_path);
+                    } else {
+                        eprintln!("[SVNR] Error: Failed to write fingerprint.");
+                    }
+                }
+            }
+
+            if let Some(json) = status_json {
+                let status_path = get_status_path();
+                let tmp_path = format!("{}.tmp", status_path);
+                if let Ok(mut f) = File::create(&tmp_path) {
+                    let _ = f.write_all(json.as_bytes());
+                    let _ = std::fs::rename(&tmp_path, &status_path);
                 }
             }
         }
@@ -606,6 +641,8 @@ extern "C" fn instantiate_svnr(
 
     let plugin = Box::new(SvnrPlugin {
         sample_rate: sample_rate as u32,
+        lookahead_samples,
+        learn_frames,
         left,
         right,
         port_input_l: std::ptr::null(),
@@ -680,27 +717,18 @@ fn process_stereo(
 
     if plugin.left.fifo_fill >= FFT_SIZE {
         // 1. Forward FFT with synthesis windowing
-        let mut fft_in_l: Vec<Complex32> = plugin.left.input_fifo[0..FFT_SIZE]
-            .iter()
-            .zip(&plugin.window)
-            .map(|(&x, &w)| Complex32::new(x * w, 0.0))
-            .collect();
+        for i in 0..FFT_SIZE {
+            plugin.left.fft_in[i] = Complex32::new(plugin.left.input_fifo[i] * plugin.window[i], 0.0);
+            plugin.right.fft_in[i] = Complex32::new(plugin.right.input_fifo[i] * plugin.window[i], 0.0);
+        }
 
-        let mut fft_in_r: Vec<Complex32> = plugin.right.input_fifo[0..FFT_SIZE]
-            .iter()
-            .zip(&plugin.window)
-            .map(|(&x, &w)| Complex32::new(x * w, 0.0))
-            .collect();
-
-        fft_forward.process(&mut fft_in_l);
-        fft_forward.process(&mut fft_in_r);
+        fft_forward.process(&mut plugin.left.fft_in);
+        fft_forward.process(&mut plugin.right.fft_in);
 
         // 2. Magnitude extraction
-        let mut mag_l = vec![0.0; BINS];
-        let mut mag_r = vec![0.0; BINS];
         for i in 0..BINS {
-            mag_l[i] = fft_in_l[i].norm();
-            mag_r[i] = fft_in_r[i].norm();
+            plugin.left.mag[i] = plugin.left.fft_in[i].norm();
+            plugin.right.mag[i] = plugin.right.fft_in[i].norm();
         }
 
         // 3. Spectral Flux: measures frame-to-frame positive magnitude changes.
@@ -709,17 +737,17 @@ fn process_stereo(
         let mut flux_l = 0.0;
         let mut flux_r = 0.0;
         for i in 0..BINS {
-            let diff_l = mag_l[i] - plugin.left.prev_magnitude[i];
+            let diff_l = plugin.left.mag[i] - plugin.left.prev_magnitude[i];
             if diff_l > 0.0 {
                 flux_l += diff_l;
             }
-            plugin.left.prev_magnitude[i] = mag_l[i];
+            plugin.left.prev_magnitude[i] = plugin.left.mag[i];
 
-            let diff_r = mag_r[i] - plugin.right.prev_magnitude[i];
+            let diff_r = plugin.right.mag[i] - plugin.right.prev_magnitude[i];
             if diff_r > 0.0 {
                 flux_r += diff_r;
             }
-            plugin.right.prev_magnitude[i] = mag_r[i];
+            plugin.right.prev_magnitude[i] = plugin.right.mag[i];
         }
 
         plugin.left.flux_mean = 0.95 * plugin.left.flux_mean + 0.05 * flux_l;
@@ -736,18 +764,18 @@ fn process_stereo(
         }
 
         // 4. Update the MCRA dynamic tracker
-        plugin.left.mcra.update(&mag_l);
-        plugin.right.mcra.update(&mag_r);
+        plugin.left.mcra.update(&plugin.left.mag);
+        plugin.right.mcra.update(&plugin.right.mag);
 
         // 5. Apply Gain Adjustments
         for i in 0..BINS {
-            let l_real = fft_in_l[i].re;
-            let l_imag = fft_in_l[i].im;
-            let r_real = fft_in_r[i].re;
-            let r_imag = fft_in_r[i].im;
+            let l_real = plugin.left.fft_in[i].re;
+            let l_imag = plugin.left.fft_in[i].im;
+            let r_real = plugin.right.fft_in[i].re;
+            let r_imag = plugin.right.fft_in[i].im;
 
-            let l_mag = mag_l[i];
-            let r_mag = mag_r[i];
+            let l_mag = plugin.left.mag[i];
+            let r_mag = plugin.right.mag[i];
 
             // Coherence estimation: lowers subtraction strength for correlated
             // stereo signals (monophonic center vocals) to maintain center image stability.
@@ -916,8 +944,8 @@ fn process_stereo(
                 }
             }
 
-            fft_in_l[i] = Complex32::new(out_l_re, out_l_im);
-            fft_in_r[i] = Complex32::new(out_r_re, out_r_im);
+            plugin.left.fft_in[i] = Complex32::new(out_l_re, out_l_im);
+            plugin.right.fft_in[i] = Complex32::new(out_r_re, out_r_im);
         }
 
         if plugin.left.transient_hold > 0 {
@@ -930,20 +958,20 @@ fn process_stereo(
         // Conjugate symmetry reconstruction for IFFT
         let half_fft = FFT_SIZE / 2;
         for i in 1..half_fft {
-            fft_in_l[FFT_SIZE - i] = fft_in_l[i].conj();
-            fft_in_r[FFT_SIZE - i] = fft_in_r[i].conj();
+            plugin.left.fft_in[FFT_SIZE - i] = plugin.left.fft_in[i].conj();
+            plugin.right.fft_in[FFT_SIZE - i] = plugin.right.fft_in[i].conj();
         }
 
         // Backward IFFT
-        fft_inverse.process(&mut fft_in_l);
-        fft_inverse.process(&mut fft_in_r);
+        fft_inverse.process(&mut plugin.left.fft_in);
+        fft_inverse.process(&mut plugin.right.fft_in);
 
         // Hanning synthesis window + overlap-add (COLA normalization scale)
         let scale = 1.3333333 / (FFT_SIZE as f32);
         for i in 0..FFT_SIZE {
             let ws = plugin.window[i] * scale;
-            plugin.left.output_accum[i] += fft_in_l[i].re * ws;
-            plugin.right.output_accum[i] += fft_in_r[i].re * ws;
+            plugin.left.output_accum[i] += plugin.left.fft_in[i].re * ws;
+            plugin.right.output_accum[i] += plugin.right.fft_in[i].re * ws;
         }
 
         // Shift FIFOs by HOP_SIZE
@@ -1100,14 +1128,14 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
                 plugin.right.delay_line[plugin.right.delay_ptr] = val_r;
 
                 plugin.left.delay_ptr =
-                    (plugin.left.delay_ptr + 1) % (HOP_SIZE + LOOKAHEAD_SAMPLES);
+                    (plugin.left.delay_ptr + 1) % (HOP_SIZE + plugin.lookahead_samples);
                 plugin.right.delay_ptr =
-                    (plugin.right.delay_ptr + 1) % (HOP_SIZE + LOOKAHEAD_SAMPLES);
+                    (plugin.right.delay_ptr + 1) % (HOP_SIZE + plugin.lookahead_samples);
 
                 plugin.left.lookahead_delay[plugin.left.lookahead_ptr] = val_l;
                 plugin.right.lookahead_delay[plugin.right.lookahead_ptr] = val_r;
-                plugin.left.lookahead_ptr = (plugin.left.lookahead_ptr + 1) % LOOKAHEAD_SAMPLES;
-                plugin.right.lookahead_ptr = (plugin.right.lookahead_ptr + 1) % LOOKAHEAD_SAMPLES;
+                plugin.left.lookahead_ptr = (plugin.left.lookahead_ptr + 1) % plugin.lookahead_samples;
+                plugin.right.lookahead_ptr = (plugin.right.lookahead_ptr + 1) % plugin.lookahead_samples;
 
                 let _ = plugin.left.tkeo.process(val_l);
                 let _ = plugin.right.tkeo.process(val_r);
@@ -1138,8 +1166,8 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
 
             plugin.left.lookahead_delay[plugin.left.lookahead_ptr] = val_l;
             plugin.right.lookahead_delay[plugin.right.lookahead_ptr] = val_r;
-            plugin.left.lookahead_ptr = (plugin.left.lookahead_ptr + 1) % LOOKAHEAD_SAMPLES;
-            plugin.right.lookahead_ptr = (plugin.right.lookahead_ptr + 1) % LOOKAHEAD_SAMPLES;
+            plugin.left.lookahead_ptr = (plugin.left.lookahead_ptr + 1) % plugin.lookahead_samples;
+            plugin.right.lookahead_ptr = (plugin.right.lookahead_ptr + 1) % plugin.lookahead_samples;
 
             in_block_l[i] = delayed_l;
             in_block_r[i] = delayed_r;
@@ -1180,19 +1208,19 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
             let val_r = in_r[processed + i];
             plugin.left.delay_line[plugin.left.delay_ptr] = val_l;
             plugin.right.delay_line[plugin.right.delay_ptr] = val_r;
-            plugin.left.delay_ptr = (plugin.left.delay_ptr + 1) % (HOP_SIZE + LOOKAHEAD_SAMPLES);
-            plugin.right.delay_ptr = (plugin.right.delay_ptr + 1) % (HOP_SIZE + LOOKAHEAD_SAMPLES);
+            plugin.left.delay_ptr = (plugin.left.delay_ptr + 1) % (HOP_SIZE + plugin.lookahead_samples);
+            plugin.right.delay_ptr = (plugin.right.delay_ptr + 1) % (HOP_SIZE + plugin.lookahead_samples);
         }
 
         if plugin.is_learning {
             plugin.learn_frame_count += 1;
-            if plugin.learn_frame_count >= LEARN_FRAMES {
+            if plugin.learn_frame_count >= plugin.learn_frames {
                 // Average out the accumulated spectra
                 for bin in 0..BINS {
                     plugin.left.noise_profile[bin] =
-                        plugin.learn_accum_l[bin] / (LEARN_FRAMES as f32);
+                        plugin.learn_accum_l[bin] / (plugin.learn_frames as f32);
                     plugin.right.noise_profile[bin] =
-                        plugin.learn_accum_r[bin] / (LEARN_FRAMES as f32);
+                        plugin.learn_accum_r[bin] / (plugin.learn_frames as f32);
                 }
                 plugin.left.profile_loaded = true;
                 plugin.right.profile_loaded = true;
@@ -1229,23 +1257,22 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
         processed += chunk;
     }
 
-    // Write real-time status details to JSON every ~1s (93 frames)
-    // Uses atomic write-then-rename swap to prevent read interrupts
+    // Write real-time status details to JSON every ~1s
     plugin.status_write_counter += 1;
-    if plugin.status_write_counter >= 93 {
+    let frames_per_sec = (plugin.sample_rate as f32 / HOP_SIZE as f32).round() as usize;
+    if plugin.status_write_counter >= frames_per_sec {
         plugin.status_write_counter = 0;
         let cii = ((plugin.left.tkeo.cii + plugin.right.tkeo.cii) * 0.5 * 100.0).round() as u32;
         let mcra_active = plugin.left.mcra.initialized && plugin.right.mcra.initialized;
         let is_learning = plugin.is_learning;
-        let status_path = get_status_path();
-        let tmp_path = format!("{}.tmp", status_path);
         let json = format!(
             "{{\"cii\":{},\"mcra_active\":{},\"is_learning\":{}}}\n",
             cii, mcra_active, is_learning
         );
-        if let Ok(mut f) = File::create(&tmp_path) {
-            let _ = f.write_all(json.as_bytes());
-            let _ = std::fs::rename(&tmp_path, &status_path);
+        let (lock, cvar) = &*plugin.write_state;
+        if let Ok(mut state) = lock.try_lock() {
+            state.status_json = Some(json);
+            cvar.notify_one();
         }
     }
 }
@@ -1338,7 +1365,7 @@ mod tests {
 
     #[test]
     fn test_tkeo_detection() {
-        let mut detector = TkeoDetector::new();
+        let mut detector = TkeoDetector::new(48000);
 
         // Clean low-energy input
         for _ in 0..50 {

@@ -8,5 +8,6 @@ name = "svnr"
 crate-type = ["cdylib"]
 
 [dependencies]
+directories = "6.0.0"
 libc = "0.2"
 rustfft = "6.2"
