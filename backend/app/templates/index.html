@@ -1,0 +1,1307 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Groove DSP Restoration Appliance</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --bg-color: #0d0f12;
+            --card-bg: rgba(22, 26, 32, 0.45);
+            --card-border: rgba(255, 255, 255, 0.06);
+            --text-main: #9ea4b0;
+            --text-bright: #ffffff;
+            --text-muted: #5e6573;
+            
+            /* Apple UI Palette */
+            --accent-green: #30d158;
+            --accent-green-glow: rgba(48, 209, 88, 0.2);
+            --accent-blue: #0a84ff;
+            --accent-blue-glow: rgba(10, 132, 255, 0.2);
+            --accent-amber: #ff9f0a;
+            --accent-amber-glow: rgba(255, 159, 10, 0.2);
+            --accent-red: #ff453a;
+            
+            --blur-radius: 20px;
+            --transition-smooth: all 0.3s cubic-bezier(0.25, 0.8, 0.25, 1);
+        }
+
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        html, body {
+            font-family: 'Outfit', -apple-system, BlinkMacSystemFont, sans-serif;
+            background-color: var(--bg-color);
+            background-image: 
+                radial-gradient(circle at 10% 20%, rgba(10, 132, 255, 0.05) 0%, transparent 40%),
+                radial-gradient(circle at 90% 80%, rgba(48, 209, 88, 0.04) 0%, transparent 45%);
+            color: var(--text-main);
+            min-height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            padding: 12px;
+            overflow-x: hidden;
+            width: 100%;
+        }
+
+        .app-container {
+            width: 100%;
+            max-width: 440px;
+            backdrop-filter: blur(var(--blur-radius));
+            -webkit-backdrop-filter: blur(var(--blur-radius));
+            background: var(--card-bg);
+            border: 1px solid var(--card-border);
+            border-radius: 32px;
+            padding: 24px 20px;
+            box-shadow: 
+                0 30px 60px rgba(0, 0, 0, 0.4), 
+                0 0 100px rgba(10, 132, 255, 0.02);
+            position: relative;
+        }
+
+        /* Header Section */
+        .header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin-bottom: 30px;
+            padding-bottom: 20px;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+        }
+        .header-actions {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .help-btn {
+            width: 28px;
+            height: 28px;
+            border-radius: 50%;
+            background: rgba(255, 255, 255, 0.06);
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            color: var(--text-muted);
+            font-family: inherit;
+            font-size: 0.85rem;
+            font-weight: 600;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            transition: var(--transition-smooth);
+        }
+
+        .help-btn:hover {
+            background: rgba(255, 255, 255, 0.1);
+            color: var(--text-bright);
+        }
+
+        .title-group {
+            display: flex;
+            flex-direction: column;
+        }
+
+        .app-title {
+            font-size: 1.8rem;
+            font-weight: 700;
+            color: var(--text-bright);
+            letter-spacing: -0.5px;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .app-subtitle {
+            font-size: 0.85rem;
+            color: var(--text-muted);
+            margin-top: 2px;
+            font-weight: 400;
+            letter-spacing: 0.2px;
+        }
+
+        /* Online / Offline status badge */
+        .status-pill {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            padding: 6px 12px;
+            background: rgba(255, 255, 255, 0.04);
+            border: 1px solid rgba(255, 255, 255, 0.04);
+            border-radius: 100px;
+            font-size: 0.75rem;
+            font-weight: 600;
+            color: var(--text-bright);
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+        }
+
+        .status-dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background-color: var(--accent-red);
+            box-shadow: 0 0 8px var(--accent-red);
+            transition: var(--transition-smooth);
+        }
+
+        .status-dot.active {
+            background-color: var(--accent-green);
+            box-shadow: 0 0 10px var(--accent-green);
+            animation: pulse 2s infinite;
+        }
+
+        @keyframes pulse {
+            0% { transform: scale(1); opacity: 1; }
+            50% { transform: scale(1.2); opacity: 0.7; }
+            100% { transform: scale(1); opacity: 1; }
+        }
+
+        /* Controls Block */
+        .control-group {
+            display: flex;
+            flex-direction: column;
+            gap: 14px;
+            margin-bottom: 24px;
+        }
+
+        /* Apple Glassmorphic Card */
+        .control-card {
+            background: rgba(255, 255, 255, 0.02);
+            border: 1px solid rgba(255, 255, 255, 0.04);
+            border-radius: 20px;
+            padding: 25px 22px;
+            transition: var(--transition-smooth);
+            position: relative;
+            overflow: hidden;
+        }
+
+        .control-card:hover {
+            background: rgba(255, 255, 255, 0.03);
+            border-color: rgba(255, 255, 255, 0.06);
+        }
+
+        /* Toggle Row */
+        .row-align {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 16px;
+        }
+
+        .label-group {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+
+        .icon-container {
+            width: 36px;
+            height: 36px;
+            border-radius: 10px;
+            background: rgba(255, 255, 255, 0.04);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: var(--text-bright);
+            transition: var(--transition-smooth);
+        }
+
+        .control-card.active .icon-container {
+            background: var(--accent-blue-glow);
+            color: var(--accent-blue);
+        }
+
+        .control-card.active.master-card .icon-container {
+            background: var(--accent-green-glow);
+            color: var(--accent-green);
+        }
+
+        .text-group {
+            display: flex;
+            flex-direction: column;
+        }
+
+        .control-title {
+            font-size: 0.95rem;
+            font-weight: 600;
+            color: var(--text-bright);
+            line-height: 1.2;
+        }
+
+        .control-desc {
+            font-size: 0.8rem;
+            color: var(--text-muted);
+            margin-top: 1px;
+            line-height: 1.3;
+        }
+
+        /* Apple Switch (iOS Style Toggle) */
+        .switch {
+            position: relative;
+            display: inline-block;
+            width: 48px;
+            height: 28px;
+            flex-shrink: 0;
+        }
+
+        .switch input {
+            opacity: 0;
+            width: 0;
+            height: 0;
+        }
+
+        .slider-switch {
+            position: absolute;
+            cursor: pointer;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            background-color: rgba(255, 255, 255, 0.1);
+            transition: .3s cubic-bezier(0.25, 0.8, 0.25, 1);
+            border-radius: 34px;
+        }
+
+        .slider-switch:before {
+            position: absolute;
+            content: "";
+            height: 24px;
+            width: 24px;
+            left: 2px;
+            bottom: 2px;
+            background-color: white;
+            transition: .3s cubic-bezier(0.25, 0.8, 0.25, 1);
+            border-radius: 50%;
+            box-shadow: 0 2px 4px rgba(0, 0, 0, 0.2);
+        }
+
+        input:checked + .slider-switch {
+            background-color: var(--accent-green);
+        }
+
+        input:checked + .slider-switch:before {
+            transform: translateX(20px);
+        }
+
+        .delta-card input:checked + .slider-switch {
+            background-color: var(--accent-blue);
+        }
+
+        /* Slider Control */
+        .slider-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: baseline;
+            margin-bottom: 10px;
+        }
+
+        .slider-value {
+            font-size: 1.8rem;
+            font-weight: 700;
+            color: var(--text-bright);
+            letter-spacing: -0.5px;
+            font-variant-numeric: tabular-nums;
+        }
+
+        .slider-container {
+            width: 100%;
+            position: relative;
+            display: flex;
+            align-items: center;
+        }
+
+        /* Custom Range Slider */
+        input[type=range] {
+            -webkit-appearance: none;
+            width: 100%;
+            background: transparent;
+            margin: 10px 0;
+        }
+
+        input[type=range]:focus {
+            outline: none;
+        }
+
+        input[type=range]::-webkit-slider-runnable-track {
+            width: 100%;
+            height: 8px;
+            cursor: pointer;
+            background: rgba(255, 255, 255, 0.08);
+            border-radius: 4px;
+            transition: var(--transition-smooth);
+        }
+
+        input[type=range]::-webkit-slider-thumb {
+            height: 24px;
+            width: 24px;
+            border-radius: 50%;
+            background: var(--text-bright);
+            cursor: pointer;
+            -webkit-appearance: none;
+            margin-top: -8px;
+            box-shadow: 0 4px 10px rgba(0, 0, 0, 0.3);
+            transition: transform 0.1s, background-color 0.2s;
+        }
+
+        input[type=range]:active::-webkit-slider-thumb {
+            transform: scale(1.15);
+            background: var(--accent-blue);
+        }
+
+        /* Dynamic Track Fill via JS fallback or simple styling */
+        .slider-labels {
+            display: flex;
+            justify-content: space-between;
+            margin-top: 6px;
+            font-size: 0.75rem;
+            color: var(--text-muted);
+            font-weight: 500;
+        }
+
+        /* Calibration Button Styling */
+        .btn-calibrate {
+            width: 100%;
+            background: rgba(255, 255, 255, 0.05);
+            border: 1px solid rgba(255, 255, 255, 0.04);
+            border-radius: 14px;
+            padding: 16px;
+            color: var(--text-bright);
+            font-family: inherit;
+            font-size: 0.95rem;
+            font-weight: 600;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 10px;
+            transition: var(--transition-smooth);
+            margin-top: 8px;
+        }
+
+        .btn-calibrate:hover:not(:disabled) {
+            background: rgba(255, 255, 255, 0.08);
+            border-color: rgba(255, 255, 255, 0.08);
+        }
+
+        .btn-calibrate:active:not(:disabled) {
+            transform: scale(0.98);
+        }
+
+        .btn-calibrate:disabled {
+            background: rgba(10, 132, 255, 0.1);
+            color: var(--accent-blue);
+            border-color: rgba(10, 132, 255, 0.2);
+            cursor: not-allowed;
+        }
+
+        .spinner {
+            width: 16px;
+            height: 16px;
+            border: 2px solid rgba(10, 132, 255, 0.2);
+            border-top: 2px solid var(--accent-blue);
+            border-radius: 50%;
+            animation: spin 0.8s linear infinite;
+            display: none;
+        }
+
+        .btn-calibrate:disabled .spinner {
+            display: block;
+        }
+
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+
+        /* Crackle Activity / MCRA section */
+        .cii-section {
+            padding: 14px 0 10px;
+            border-top: 1px solid rgba(255,255,255,0.05);
+            margin-top: 8px;
+        }
+        .cii-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 8px;
+        }
+        .cii-label-group {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+        .cii-label {
+            font-size: 11px;
+            font-weight: 500;
+            color: var(--text-muted);
+            letter-spacing: 0.05em;
+            text-transform: uppercase;
+        }
+        .mcra-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            padding: 2px 8px;
+            border-radius: 20px;
+            font-size: 10px;
+            font-weight: 600;
+            letter-spacing: 0.03em;
+            transition: all 0.4s ease;
+        }
+        .mcra-pill.active {
+            background: rgba(48, 209, 88, 0.12);
+            border: 1px solid rgba(48, 209, 88, 0.3);
+            color: var(--accent-green);
+        }
+        .mcra-pill.inactive {
+            background: rgba(94, 101, 115, 0.12);
+            border: 1px solid rgba(94, 101, 115, 0.2);
+            color: var(--text-muted);
+        }
+        .mcra-dot {
+            width: 5px;
+            height: 5px;
+            border-radius: 50%;
+            background: currentColor;
+        }
+        .mcra-pill.active .mcra-dot {
+            animation: mcra-pulse 2s ease-in-out infinite;
+        }
+        @keyframes mcra-pulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.3; }
+        }
+        .cii-value {
+            font-size: 11px;
+            font-weight: 600;
+            color: var(--text-bright);
+            min-width: 28px;
+            text-align: right;
+        }
+        .cii-track {
+            width: 100%;
+            height: 5px;
+            background: rgba(255,255,255,0.06);
+            border-radius: 4px;
+            overflow: hidden;
+        }
+        .cii-bar {
+            height: 100%;
+            border-radius: 4px;
+            width: 0%;
+            transition: width 0.9s cubic-bezier(0.25, 0.8, 0.25, 1),
+                        background 0.5s ease;
+            background: var(--accent-green);
+        }
+
+        /* Bottom Section: Info and Hardware Metrics */
+        .footer {
+            margin-top: 10px;
+        }
+
+        .metrics-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr 1fr;
+            gap: 12px;
+            margin-bottom: 20px;
+        }
+
+        .metric-badge {
+            background: rgba(255, 255, 255, 0.01);
+            border: 1px solid rgba(255, 255, 255, 0.02);
+            border-radius: 14px;
+            padding: 10px;
+            text-align: center;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 4px;
+        }
+
+        .metric-icon {
+            color: var(--text-muted);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        .metric-value {
+            font-size: 0.9rem;
+            font-weight: 600;
+            color: var(--text-bright);
+        }
+
+        .metric-label {
+            font-size: 0.7rem;
+            color: var(--text-muted);
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+        }
+
+        /* Utility Footer Link */
+        .system-actions {
+            display: flex;
+            justify-content: center;
+            gap: 15px;
+        }
+
+        .action-link {
+            background: none;
+            border: none;
+            color: var(--text-muted);
+            font-family: inherit;
+            font-size: 0.8rem;
+            font-weight: 500;
+            cursor: pointer;
+            transition: var(--transition-smooth);
+            display: flex;
+            align-items: center;
+            gap: 4px;
+        }
+
+        .action-link:hover {
+            color: var(--text-bright);
+        }
+
+        /* Toast notifications */
+        .toast {
+            position: fixed;
+            bottom: 30px;
+            left: 50%;
+            transform: translateX(-50%) translateY(100px);
+            background: rgba(22, 26, 32, 0.9);
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            backdrop-filter: blur(10px);
+            -webkit-backdrop-filter: blur(10px);
+            padding: 12px 24px;
+            border-radius: 100px;
+            color: var(--text-bright);
+            font-size: 0.85rem;
+            font-weight: 500;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.5);
+            transition: transform 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+            z-index: 1000;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            pointer-events: none;
+        }
+
+        .toast.show {
+            transform: translateX(-50%) translateY(0);
+        }
+
+        /* Bypassed state overlays */
+        .disabled-overlay {
+            opacity: 0.4;
+            pointer-events: none;
+        }
+        /* Desktop: restore generous padding on larger screens */
+        @media (min-width: 600px) {
+            html, body {
+                padding: 20px;
+            }
+            .app-container {
+                padding: 30px;
+            }
+        }
+
+        /* Help Modal Overlay */
+        .modal-overlay {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: rgba(0, 0, 0, 0.6);
+            backdrop-filter: blur(8px);
+            -webkit-backdrop-filter: blur(8px);
+            z-index: 2000;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            padding: 20px;
+            opacity: 0;
+            pointer-events: none;
+            transition: opacity 0.3s ease;
+        }
+
+        .modal-overlay.active {
+            opacity: 1;
+            pointer-events: auto;
+        }
+
+        .modal-content {
+            width: 100%;
+            max-width: 420px;
+            max-height: 85vh;
+            overflow-y: auto;
+            background: rgba(22, 26, 32, 0.95);
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            border-radius: 24px;
+            padding: 28px;
+            box-shadow: 0 40px 80px rgba(0, 0, 0, 0.5);
+            transform: translateY(20px);
+            transition: transform 0.3s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+        }
+
+        .modal-overlay.active .modal-content {
+            transform: translateY(0);
+        }
+
+        .modal-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 20px;
+            padding-bottom: 16px;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+        }
+
+        .modal-title {
+            font-size: 1.2rem;
+            font-weight: 700;
+            color: var(--text-bright);
+        }
+
+        .modal-close {
+            width: 32px;
+            height: 32px;
+            border-radius: 50%;
+            background: rgba(255, 255, 255, 0.05);
+            border: none;
+            color: var(--text-muted);
+            font-size: 1.1rem;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            transition: var(--transition-smooth);
+        }
+
+        .modal-close:hover {
+            background: rgba(255, 255, 255, 0.1);
+            color: var(--text-bright);
+        }
+
+        .modal-section {
+            margin-bottom: 20px;
+        }
+
+        .modal-section-title {
+            font-size: 0.9rem;
+            font-weight: 600;
+            color: var(--accent-blue);
+            margin-bottom: 8px;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .modal-section p {
+            font-size: 0.85rem;
+            color: var(--text-main);
+            line-height: 1.5;
+            margin: 0;
+        }
+
+        .modal-section ul {
+            margin: 6px 0 0 0;
+            padding-left: 18px;
+            font-size: 0.85rem;
+            color: var(--text-main);
+            line-height: 1.5;
+        }
+
+        .modal-section li {
+            margin-bottom: 4px;
+        }
+
+        .modal-tip {
+            background: rgba(48, 209, 88, 0.08);
+            border: 1px solid rgba(48, 209, 88, 0.15);
+            border-radius: 12px;
+            padding: 12px;
+            margin-top: 16px;
+        }
+
+        .modal-tip-title {
+            font-size: 0.8rem;
+            font-weight: 600;
+            color: var(--accent-green);
+            margin-bottom: 4px;
+        }
+
+        .modal-tip p {
+            font-size: 0.8rem;
+            color: var(--text-main);
+            margin: 0;
+        }
+    </style>
+</head>
+<body>
+    <div class="app-container">
+        <!-- Header -->
+        <div class="header">
+            <div class="title-group">
+                <span class="app-title">Groove DSP</span>
+                <span class="app-subtitle">HiFi Audio Appliance</span>
+            </div>
+            <div class="header-actions">
+                <button class="help-btn" onclick="openHelpModal()" title="Help">?</button>
+                <div class="status-pill">
+                    <div id="status-dot" class="status-dot"></div>
+                    <span id="status-text">Connecting</span>
+                </div>
+            </div>
+        </div>
+
+        <div class="control-group">
+            <!-- Master Enable Card -->
+            <div id="master-card" class="control-card master-card">
+                <div class="row-align">
+                    <div class="label-group">
+                        <div class="icon-container">
+                            <!-- Power/Audio Wave Icon -->
+                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                <path d="M12 2v20M17 5v14M22 9v6M7 7v10M2 10v4"/>
+                            </svg>
+                        </div>
+                        <div class="text-group">
+                            <span class="control-title">Restoration Engine</span>
+                            <span class="control-desc">Enable Stage 1 & 2 processing</span>
+                        </div>
+                    </div>
+                    <label class="switch">
+                        <input type="checkbox" id="master-toggle" onchange="toggleMasterState()">
+                        <span class="slider-switch"></span>
+                    </label>
+                </div>
+            </div>
+
+            <!-- Restoration Level Slider Card -->
+            <div id="slider-card" class="control-card">
+                <div class="slider-header">
+                    <div class="label-group">
+                        <div class="icon-container">
+                            <!-- Restoration Level Icon -->
+                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                <circle cx="12" cy="12" r="10"/>
+                                <path d="M12 2a10 10 0 0 1 10 10H12V2z"/>
+                            </svg>
+                        </div>
+                        <div class="text-group">
+                            <span class="control-title">Cleaning Strength</span>
+                            <span class="control-desc">Suppresses clicks, crackles, & sibilance</span>
+                        </div>
+                    </div>
+                    <span id="slider-value" class="slider-value">50%</span>
+                </div>
+                <div class="slider-container">
+                    <input type="range" id="strength-slider" min="0" max="100" value="50" oninput="updateSliderText(this.value)" onchange="commitRestorationLevel(this.value)">
+                </div>
+                <div class="slider-labels">
+                    <span>0% (Off)</span>
+                    <span>50% (Recommended)</span>
+                    <span>100% (Maximum)</span>
+                </div>
+            </div>
+
+            <!-- Delta Switch Card -->
+            <div id="delta-card" class="control-card delta-card">
+                <div class="row-align">
+                    <div class="label-group">
+                        <div class="icon-container">
+                            <!-- Audio Headphones / Isolated noise icon -->
+                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                <path d="M3 18v-6a9 9 0 0 1 18 0v6"/>
+                                <path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/>
+                            </svg>
+                        </div>
+                        <div class="text-group">
+                            <span class="control-title">Difference Mode</span>
+                            <span class="control-desc">Listen to isolated noise and clicks only</span>
+                        </div>
+                    </div>
+                    <label class="switch">
+                        <input type="checkbox" id="delta-toggle" onchange="toggleDeltaState()">
+                        <span class="slider-switch"></span>
+                    </label>
+                </div>
+            </div>
+
+
+        </div>
+
+        <!-- CII Live Meter + MCRA Tracking Pill -->
+        <div class="cii-section">
+            <div class="cii-header">
+                <div class="cii-label-group">
+                    <span class="cii-label">Crackle Activity</span>
+                    <span id="mcra-pill" class="mcra-pill inactive">
+                        <span class="mcra-dot"></span>
+                        <span id="mcra-label">Unseeded</span>
+                    </span>
+                </div>
+                <span id="cii-value" class="cii-value">0%</span>
+            </div>
+            <div class="cii-track">
+                <div id="cii-bar" class="cii-bar"></div>
+            </div>
+        </div>
+
+        <!-- System Status Footer -->
+        <div class="footer">
+            <div class="metrics-grid">
+                <div class="metric-badge">
+                    <div class="metric-icon">
+                        <!-- CPU Icon -->
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <rect x="4" y="4" width="16" height="16" rx="2"/>
+                            <path d="M9 9h6v6H9zM9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 15h3M1 9h3M1 15h3"/>
+                        </svg>
+                    </div>
+                    <span id="metric-cpu" class="metric-value">0%</span>
+                    <span class="metric-label">CPU Load</span>
+                </div>
+                <div class="metric-badge">
+                    <div class="metric-icon">
+                        <!-- Temp Icon -->
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <path d="M14 14.76V3.5a2.5 2.5 0 0 0-5 0v11.26a4.5 4.5 0 1 0 5 0z"/>
+                        </svg>
+                    </div>
+                    <span id="metric-temp" class="metric-value">0°C</span>
+                    <span class="metric-label">Temp</span>
+                </div>
+                <div class="metric-badge">
+                    <div class="metric-icon">
+                        <!-- Clock Icon -->
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <circle cx="12" cy="12" r="10"/>
+                            <polyline points="12 6 12 12 16 14"/>
+                        </svg>
+                    </div>
+                    <span id="metric-uptime" class="metric-value">-</span>
+                    <span class="metric-label">Uptime</span>
+                </div>
+            </div>
+
+            <div class="system-actions">
+                <button class="action-link" onclick="resetDefaults()">
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
+                        <path d="M3 3v5h5"/>
+                    </svg>
+                    Reset Defaults
+                </button>
+                <button class="action-link" onclick="restartEngine()">
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/>
+                    </svg>
+                    Restart Engine
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Help Modal -->
+    <div id="help-modal" class="modal-overlay" onclick="closeHelpModal(event)">
+        <div class="modal-content" onclick="event.stopPropagation()">
+            <div class="modal-header">
+                <span class="modal-title">How to Use</span>
+                <button class="modal-close" onclick="closeHelpModal()">&times;</button>
+            </div>
+
+            <div class="modal-section">
+                <div class="modal-section-title">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v20M17 5v14M22 9v6M7 7v10M2 10v4"/></svg>
+                    Restoration Engine
+                </div>
+                <p>Turn this on to enable real-time vinyl restoration. Audio flows through three stages:</p>
+                <ul>
+                    <li><strong>DeCrackle</strong> — Removes loud clicks and pops</li>
+                    <li><strong>DeBess</strong> — Tames harsh sibilance</li>
+                    <li><strong>SVNR</strong> — Reduces continuous surface noise</li>
+                </ul>
+            </div>
+
+            <div class="modal-section">
+                <div class="modal-section-title">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 2a10 10 0 0 1 10 10H12V2z"/></svg>
+                    Cleaning Strength
+                </div>
+                <p>Controls how aggressively the restoration works. Start at 50% (recommended) and adjust by ear:</p>
+                <ul>
+                    <li><strong>0-30%</strong> — Very gentle, preserves transients</li>
+                    <li><strong>50%</strong> — Balanced, good for most records</li>
+                    <li><strong>70-100%</strong> — Aggressive, for very noisy vinyl</li>
+                </ul>
+            </div>
+
+            <div class="modal-section">
+                <div class="modal-section-title">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/></svg>
+                    Difference Mode
+                </div>
+                <p>Hear <em>only</em> the noise being removed. Useful for tuning — you want to hear clicks and hiss, not music bleeding through. If you hear too much music, lower the Cleaning Strength.</p>
+            </div>
+
+
+
+            <div class="modal-tip">
+                <div class="modal-tip-title">Quick Start</div>
+                <p>1. Turn on Restoration Engine<br>2. Drop the needle and play your record!<br><br>The algorithm continuously tracks and suppresses surface noise automatically.</p>
+            </div>
+        </div>
+    </div>
+
+    <!-- Toast Notifications -->
+    <div id="toast" class="toast">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="10"/>
+            <line x1="12" y1="16" x2="12" y2="12"/>
+            <line x1="12" y1="8" x2="12.01" y2="8"/>
+        </svg>
+        <span id="toast-message">Settings applied</span>
+    </div>
+
+    <!-- State Init & Sync Javascript -->
+    <script>
+        let isStatusPolling = false;
+        let sliderDragging = false;
+        let statusInterval = null;
+
+        // Display instant slider updates during dragging
+        function updateSliderText(value) {
+            document.getElementById('slider-value').textContent = value + '%';
+        }
+
+        // Help Modal functions
+        function openHelpModal() {
+            document.getElementById('help-modal').classList.add('active');
+        }
+
+        function closeHelpModal(event) {
+            if (!event || event.target.id === 'help-modal' || event.target.classList.contains('modal-close')) {
+                document.getElementById('help-modal').classList.remove('active');
+            }
+        }
+
+        document.addEventListener('keydown', function(e) {
+            if (e.key === 'Escape') closeHelpModal();
+        });
+        // Commit slider value to the server
+        async function commitRestorationLevel(value) {
+            try {
+                const response = await fetch('/set_restoration_level', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ value: parseFloat(value) })
+                });
+                const data = await response.json();
+                if (data.success) {
+                    showToast('Restoration level updated to ' + value + '%');
+                } else {
+                    showToast('Failed to apply level', 'error');
+                }
+            } catch (err) {
+                console.error(err);
+                showToast('Network error updating level', 'error');
+            }
+        }
+
+        // Master Switch state handler
+        async function toggleMasterState() {
+            const masterToggle = document.getElementById('master-toggle');
+            const deltaToggle = document.getElementById('delta-toggle');
+            
+            let mode = 'pass-through';
+            if (masterToggle.checked) {
+                mode = deltaToggle.checked ? 'delta' : 'decrackle';
+            }
+            
+            await updateMode(mode);
+        }
+
+        // Delta Switch state handler
+        async function toggleDeltaState() {
+            const masterToggle = document.getElementById('master-toggle');
+            const deltaToggle = document.getElementById('delta-toggle');
+            
+            if (deltaToggle.checked && !masterToggle.checked) {
+                // Turn on master automatically if difference mode is enabled
+                masterToggle.checked = true;
+            }
+            
+            let mode = 'pass-through';
+            if (masterToggle.checked) {
+                mode = deltaToggle.checked ? 'delta' : 'decrackle';
+            }
+            
+            await updateMode(mode);
+        }
+
+        // Send mode change request to API
+        async function updateMode(mode) {
+            try {
+                const response = await fetch('/set_mode', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ mode: mode })
+                });
+                const data = await response.json();
+                if (data.success) {
+                    let friendlyName = 'Appliance Bypassed';
+                    if (mode === 'decrackle') friendlyName = 'Restoration Active';
+                    if (mode === 'delta') friendlyName = 'Listening to Difference';
+                    showToast(friendlyName);
+                    syncUIState({ current_mode: mode });
+                } else {
+                    showToast('Failed to change mode', 'error');
+                }
+            } catch (err) {
+                console.error(err);
+                showToast('Network error updating mode', 'error');
+            }
+        }
+
+        // Trigger noise profiling (learn mode)
+        async function triggerCalibration() {
+            const btn = document.getElementById('btn-calibrate');
+            const btnText = document.getElementById('btn-text');
+            
+            btn.disabled = true;
+            btnText.textContent = 'Calibrating Noise Profile...';
+            
+            try {
+                const response = await fetch('/learn_noise', { method: 'POST' });
+                const data = await response.json();
+                if (data.success) {
+                    showToast('Groove profiling triggered');
+                    // Immediately trigger status refresh to show busy state
+                    refreshStatus();
+                } else {
+                    showToast('Failed to trigger calibration', 'error');
+                    btn.disabled = false;
+                    btnText.textContent = 'Calibrate Noise Profile';
+                }
+            } catch (err) {
+                console.error(err);
+                showToast('Network error starting calibration', 'error');
+                btn.disabled = false;
+                btnText.textContent = 'Calibrate Noise Profile';
+            }
+        }
+
+        // Restart entire jack/carla engine
+        async function restartEngine() {
+            if (!confirm('Are you sure you want to restart the audio pipeline? Audio will cut out briefly.')) return;
+            
+            showToast('Restarting audio engine...');
+            try {
+                const response = await fetch('/restart', { method: 'POST' });
+                const data = await response.json();
+                if (data.success) {
+                    showToast('Engine restart signal sent');
+                } else {
+                    showToast('Failed to restart engine', 'error');
+                }
+            } catch (err) {
+                console.error(err);
+                showToast('Network error restarting engine', 'error');
+            }
+        }
+
+        // Reset all settings to recommended defaults
+        async function resetDefaults() {
+            if (!confirm('Reset all settings to recommended defaults?')) return;
+            
+            showToast('Resetting to defaults...');
+            try {
+                const response = await fetch('/reset_defaults', { method: 'POST' });
+                const data = await response.json();
+                if (data.success) {
+                    showToast('Reset to defaults');
+                    syncUIState(data.config);
+                } else {
+                    showToast('Failed to reset defaults', 'error');
+                }
+            } catch (err) {
+                console.error(err);
+                showToast('Network error resetting defaults', 'error');
+            }
+        }
+        async function restartEngine() {
+            if (!confirm('Are you sure you want to restart the audio pipeline? Audio will cut out briefly.')) return;
+            
+            showToast('Restarting audio engine...');
+            try {
+                const response = await fetch('/restart', { method: 'POST' });
+                const data = await response.json();
+                if (data.success) {
+                    showToast('Engine restart signal sent');
+                } else {
+                    showToast('Failed to restart engine', 'error');
+                }
+            } catch (err) {
+                console.error(err);
+                showToast('Network error restarting engine', 'error');
+            }
+        }
+
+        // Helper to display clean Apple-style toast
+        let toastTimeout = null;
+        function showToast(message, type = 'success') {
+            clearTimeout(toastTimeout);
+            const toast = document.getElementById('toast');
+            const msgEl = document.getElementById('toast-message');
+            msgEl.textContent = message;
+            
+            if (type === 'error') {
+                toast.style.borderColor = 'rgba(255, 69, 58, 0.4)';
+                toast.style.background = 'rgba(40, 16, 16, 0.9)';
+            } else {
+                toast.style.borderColor = 'rgba(255, 255, 255, 0.08)';
+                toast.style.background = 'rgba(22, 26, 32, 0.9)';
+            }
+            
+            toast.classList.add('show');
+            toastTimeout = setTimeout(() => {
+                toast.classList.remove('show');
+            }, 3000);
+        }
+
+        // Syncs all UI elements with status payload
+        function syncUIState(status) {
+            const masterToggle = document.getElementById('master-toggle');
+            const deltaToggle = document.getElementById('delta-toggle');
+            const masterCard = document.getElementById('master-card');
+            const deltaCard = document.getElementById('delta-card');
+            const sliderCard = document.getElementById('slider-card');
+            
+            if (status.current_mode !== undefined) {
+                const mode = status.current_mode;
+                
+                if (mode === 'pass-through') {
+                    masterToggle.checked = false;
+                    deltaToggle.checked = false;
+                    masterCard.classList.remove('active');
+                    deltaCard.classList.remove('active');
+                    
+                    // Dim processing cards if bypassed
+                    sliderCard.classList.add('disabled-overlay');
+                } else {
+                    masterToggle.checked = true;
+                    masterCard.classList.add('active');
+                    
+                    sliderCard.classList.remove('disabled-overlay');
+                    
+                    if (mode === 'delta') {
+                        deltaToggle.checked = true;
+                        deltaCard.classList.add('active');
+                    } else {
+                        deltaToggle.checked = false;
+                        deltaCard.classList.remove('active');
+                    }
+                }
+            }
+            
+            if (status.restoration_level !== undefined && !sliderDragging) {
+                const val = Math.round(status.restoration_level);
+                document.getElementById('strength-slider').value = val;
+                document.getElementById('slider-value').textContent = val + '%';
+            }
+            
+
+
+            // CII live bar
+            if (status.cii !== undefined) {
+                const cii = Math.min(100, Math.max(0, status.cii));
+                document.getElementById('cii-value').textContent = cii + '%';
+                const bar = document.getElementById('cii-bar');
+                bar.style.width = cii + '%';
+                // Color: green → amber → red
+                if (cii < 30) {
+                    bar.style.background = 'var(--accent-green)';
+                } else if (cii < 65) {
+                    bar.style.background = 'var(--accent-amber)';
+                } else {
+                    bar.style.background = 'var(--accent-red)';
+                }
+            }
+
+            // MCRA tracking pill
+            if (status.mcra_active !== undefined) {
+                const pill = document.getElementById('mcra-pill');
+                const lbl  = document.getElementById('mcra-label');
+                if (status.mcra_active) {
+                    pill.className = 'mcra-pill active';
+                    lbl.textContent = 'Tracking';
+                } else {
+                    pill.className = 'mcra-pill inactive';
+                    lbl.textContent = 'Unseeded';
+                }
+            }
+        }
+
+        // Periodically refresh system and control status
+        async function refreshStatus() {
+            if (isStatusPolling) return;
+            isStatusPolling = true;
+            
+            try {
+                const response = await fetch('/status');
+                const data = await response.json();
+                
+                // Update connected/disconnected indicator badge
+                const dot = document.getElementById('status-dot');
+                const label = document.getElementById('status-text');
+                if (data.running) {
+                    dot.classList.add('active');
+                    label.textContent = 'Online';
+                } else {
+                    dot.classList.remove('active');
+                    label.textContent = 'Offline';
+                }
+                
+                // Update hardware indicators
+                document.getElementById('metric-cpu').textContent = data.cpu_usage + '%';
+                document.getElementById('metric-temp').textContent = Math.round(data.cpu_temp) + '°C';
+                document.getElementById('metric-uptime').textContent = data.uptime;
+                
+                // Sync settings state
+                syncUIState(data);
+                
+            } catch (err) {
+                console.error('Failed to poll status', err);
+                const dot = document.getElementById('status-dot');
+                const label = document.getElementById('status-text');
+                dot.classList.remove('active');
+                label.textContent = 'Error';
+            } finally {
+                isStatusPolling = false;
+            }
+        }
+
+        // Set slider dragging flag to prevent jumpiness
+        const slider = document.getElementById('strength-slider');
+        slider.addEventListener('mousedown', () => { sliderDragging = true; });
+        slider.addEventListener('mouseup', () => { sliderDragging = false; });
+        slider.addEventListener('touchstart', () => { sliderDragging = true; });
+        slider.addEventListener('touchend', () => { sliderDragging = false; });
+
+        // Initialize status polling
+        refreshStatus();
+        statusInterval = setInterval(refreshStatus, 4000);
+    </script>
+</body>
+</html>

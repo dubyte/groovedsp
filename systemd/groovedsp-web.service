@@ -1,0 +1,17 @@
+# groovedsp-web.service — Systemd service for the Flask Web dashboard
+# Copy this file to: /etc/systemd/system/groovedsp-web.service
+
+[Unit]
+Description=Groove DSP Web Control Panel
+After=network.target
+
+[Service]
+Type=simple
+User=groovedsp
+WorkingDirectory=/opt/groovedsp
+ExecStart=/opt/groovedsp/venv/bin/python3 /opt/groovedsp/backend/run_web.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

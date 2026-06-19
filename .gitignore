@@ -1,0 +1,36 @@
+# --- Rust (Cargo) ---
+/plugins/svnr/target/
+Cargo.lock
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+ENV/
+.pytest_cache/
+.eggs/
+*.egg-info/
+
+# --- System & IDEs ---
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# --- Runtime Data (Local Configuration & Status) ---
+# Note: These files are generated at runtime under ~/.config/groovedsp/
+# but we ignore them here as a safety measure.
+config.json
+osc_info.json
+svnr_status.json
+svnr_fingerprint.bin
+svnr_status.json.tmp
+*.log
+
+# --- Debian Packaging Staging & Binaries ---
+build_deb/
+*.deb

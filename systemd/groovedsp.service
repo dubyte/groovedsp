@@ -1,0 +1,20 @@
+# groovedsp.service — Systemd service for headless real-time vinyl declicker
+# Copy this file to: /etc/systemd/system/groovedsp.service
+
+[Unit]
+Description=Groove DSP Real-Time Vinyl Restoration Pipeline
+After=sound.target
+Wants=sound.target
+
+[Service]
+Type=simple
+User=groovedsp
+Environment="HOME=/var/lib/groovedsp"
+Environment="JACK_NO_AUDIO_RESERVATION=1"
+WorkingDirectory=/opt/groovedsp
+ExecStart=/opt/groovedsp/run.sh
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,20 @@
+# Groove DSP — Raspberry Pi 5 Boot Configuration
+# Copy this file to /boot/firmware/config.txt (or merge with existing config.txt)
+
+# ============================================
+# IMPORTANT: These settings are REQUIRED for Pi 5 + HiFiBerry DAC2 ADC Pro
+# ============================================
+
+# Disable onboard audio (required for HiFiBerry)
+dtparam=audio=off
+
+# Disable HDMI audio (prevents ALSA device conflicts)
+dtoverlay=vc4-kms-v3d,noaudio
+
+# Pi 5 I2S hardware fix: disable EEPROM read so kernel uses updated overlay
+# The HiFiBerry board's old EEPROM overlay fails on Pi 5's fixed master/slave I2S
+force_eeprom_read=0
+
+# Enable HiFiBerry DAC2 ADC Pro (both ADC input and DAC output)
+# Use ONLY this overlay - hifiberry-dac disables the ADC input!
+dtoverlay=hifiberry-dacplusadcpro
