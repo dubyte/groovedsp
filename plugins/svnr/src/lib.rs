@@ -167,7 +167,8 @@ impl TkeoDetector {
 
         // Slow decay to track rolling spike density
         let spike_val = if is_spike { 1.0_f32 } else { 0.0_f32 };
-        self.spike_density = self.alpha_spike * self.spike_density + (1.0 - self.alpha_spike) * spike_val;
+        self.spike_density =
+            self.alpha_spike * self.spike_density + (1.0 - self.alpha_spike) * spike_val;
         self.cii = (self.spike_density * 500.0).clamp(0.0, 1.0);
 
         is_spike
@@ -606,16 +607,15 @@ extern "C" fn instantiate_svnr(
             } else {
                 None
             };
-            
+
             let status_json = state.status_json.take();
             drop(state);
 
             if let Some(buf) = &temp_buffer {
                 let f_path = get_fingerprint_path();
                 if let Ok(mut f) = File::create(&f_path) {
-                    let bytes: &[u8] = unsafe {
-                        slice::from_raw_parts(buf.as_ptr() as *const u8, buf.len() * 4)
-                    };
+                    let bytes: &[u8] =
+                        unsafe { slice::from_raw_parts(buf.as_ptr() as *const u8, buf.len() * 4) };
                     if f.write_all(bytes).is_ok() {
                         println!("[SVNR] Successfully wrote fingerprint to {}", f_path);
                     } else {
@@ -718,8 +718,10 @@ fn process_stereo(
     if plugin.left.fifo_fill >= FFT_SIZE {
         // 1. Forward FFT with synthesis windowing
         for i in 0..FFT_SIZE {
-            plugin.left.fft_in[i] = Complex32::new(plugin.left.input_fifo[i] * plugin.window[i], 0.0);
-            plugin.right.fft_in[i] = Complex32::new(plugin.right.input_fifo[i] * plugin.window[i], 0.0);
+            plugin.left.fft_in[i] =
+                Complex32::new(plugin.left.input_fifo[i] * plugin.window[i], 0.0);
+            plugin.right.fft_in[i] =
+                Complex32::new(plugin.right.input_fifo[i] * plugin.window[i], 0.0);
         }
 
         fft_forward.process(&mut plugin.left.fft_in);
@@ -1134,8 +1136,10 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
 
                 plugin.left.lookahead_delay[plugin.left.lookahead_ptr] = val_l;
                 plugin.right.lookahead_delay[plugin.right.lookahead_ptr] = val_r;
-                plugin.left.lookahead_ptr = (plugin.left.lookahead_ptr + 1) % plugin.lookahead_samples;
-                plugin.right.lookahead_ptr = (plugin.right.lookahead_ptr + 1) % plugin.lookahead_samples;
+                plugin.left.lookahead_ptr =
+                    (plugin.left.lookahead_ptr + 1) % plugin.lookahead_samples;
+                plugin.right.lookahead_ptr =
+                    (plugin.right.lookahead_ptr + 1) % plugin.lookahead_samples;
 
                 let _ = plugin.left.tkeo.process(val_l);
                 let _ = plugin.right.tkeo.process(val_r);
@@ -1167,7 +1171,8 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
             plugin.left.lookahead_delay[plugin.left.lookahead_ptr] = val_l;
             plugin.right.lookahead_delay[plugin.right.lookahead_ptr] = val_r;
             plugin.left.lookahead_ptr = (plugin.left.lookahead_ptr + 1) % plugin.lookahead_samples;
-            plugin.right.lookahead_ptr = (plugin.right.lookahead_ptr + 1) % plugin.lookahead_samples;
+            plugin.right.lookahead_ptr =
+                (plugin.right.lookahead_ptr + 1) % plugin.lookahead_samples;
 
             in_block_l[i] = delayed_l;
             in_block_r[i] = delayed_r;
@@ -1208,8 +1213,10 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
             let val_r = in_r[processed + i];
             plugin.left.delay_line[plugin.left.delay_ptr] = val_l;
             plugin.right.delay_line[plugin.right.delay_ptr] = val_r;
-            plugin.left.delay_ptr = (plugin.left.delay_ptr + 1) % (HOP_SIZE + plugin.lookahead_samples);
-            plugin.right.delay_ptr = (plugin.right.delay_ptr + 1) % (HOP_SIZE + plugin.lookahead_samples);
+            plugin.left.delay_ptr =
+                (plugin.left.delay_ptr + 1) % (HOP_SIZE + plugin.lookahead_samples);
+            plugin.right.delay_ptr =
+                (plugin.right.delay_ptr + 1) % (HOP_SIZE + plugin.lookahead_samples);
         }
 
         if plugin.is_learning {
