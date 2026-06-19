@@ -1,4 +1,14 @@
-#![allow(non_camel_case_types)]
+#![allow(
+    non_camel_case_types,
+    clippy::too_many_arguments,
+    clippy::manual_c_str_literals,
+    clippy::collapsible_if,
+    clippy::manual_range_contains,
+    clippy::manual_memcpy,
+    clippy::needless_range_loop,
+    clippy::manual_clamp,
+    clippy::excessive_precision
+)]
 
 use rustfft::{FftPlanner, num_complex::Complex32};
 use std::ffi::{c_char, c_void};
