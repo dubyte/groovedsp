@@ -1,7 +1,6 @@
 import json
 import os
 import subprocess
-import time
 from flask import render_template, request, jsonify
 from app import app
 
@@ -13,95 +12,98 @@ STATUS_PATH = os.path.join(HOME_DIR, ".config/groovedsp/svnr_status.json")
 BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 APPLY_SETTINGS_PATH = os.path.join(BACKEND_DIR, "apply_settings.py")
 
+
 def ensure_config_dir():
     """Ensure that the dynamic configuration directory exists."""
     config_dir = os.path.dirname(CONFIG_PATH)
     os.makedirs(config_dir, exist_ok=True)
+
 
 def read_config():
     """Read the current configuration from XDG location."""
     ensure_config_dir()
     try:
         if os.path.exists(CONFIG_PATH):
-            with open(CONFIG_PATH, 'r') as f:
+            with open(CONFIG_PATH, "r") as f:
                 cfg = json.load(f)
                 if not isinstance(cfg, dict):
                     cfg = {}
-                if cfg.get("current_mode") not in ["pass-through", "decrackle", "delta"]:
+                if cfg.get("current_mode") not in [
+                    "pass-through",
+                    "decrackle",
+                    "delta",
+                ]:
                     cfg["current_mode"] = "decrackle"
                 if "restoration_level" not in cfg:
                     cfg["restoration_level"] = 50.0
                 return cfg
     except Exception as e:
         print(f"Error reading config.json: {e}")
-    
-    return {
-        "current_mode": "decrackle",
-        "restoration_level": 50.0,
-        "svnr_learn": 0.0
-    }
+
+    return {"current_mode": "decrackle", "restoration_level": 50.0, "svnr_learn": 0.0}
+
 
 def write_config(config):
     """Write configuration to XDG directory."""
     ensure_config_dir()
     try:
-        with open(CONFIG_PATH, 'w') as f:
+        with open(CONFIG_PATH, "w") as f:
             json.dump(config, f, indent=2)
     except Exception as e:
         print(f"Failed to write config: {e}")
 
+
 def run_apply_settings():
     """Execute apply_settings.py to apply JACK and OSC parameters instantly."""
     try:
-        subprocess.run(['python3', APPLY_SETTINGS_PATH], check=True)
+        subprocess.run(["python3", APPLY_SETTINGS_PATH], check=True)
         return True
     except Exception as e:
         print(f"Failed to apply settings: {e}")
         return False
 
+
 def get_pipeline_status():
     """Check if the groovedsp systemd service is active."""
     try:
         result = subprocess.run(
-            ['systemctl', 'is-active', 'groovedsp'],
+            ["systemctl", "is-active", "groovedsp"],
             capture_output=True,
             text=True,
-            timeout=5
+            timeout=5,
         )
-        return result.stdout.strip() == 'active'
+        return result.stdout.strip() == "active"
     except Exception:
         return False
+
 
 def get_cpu_usage():
     """Get CPU usage percentage based on load average."""
     try:
-        with open('/proc/loadavg', 'r') as f:
+        with open("/proc/loadavg", "r") as f:
             load = f.read().split()
             num_cpus = os.cpu_count() or 4
             return round(float(load[0]) / num_cpus * 100, 1)
     except Exception:
         return 0.0
 
+
 def get_cpu_temp():
     """Get CPU temperature in Celsius using Raspberry Pi vcgencmd."""
     try:
-        result = subprocess.run(
-            ['vcgencmd', 'measure_temp'],
-            capture_output=True,
-            text=True,
-            timeout=5
-        )
+        result = subprocess.run(["vcgencmd", "measure_temp"], capture_output=True, text=True, timeout=5)
         temp_str = result.stdout.strip()
-        if temp_str.startswith('temp='):
-            return float(temp_str.split('=')[1].split("'")[0])
+        if temp_str.startswith("temp="):
+            return float(temp_str.split("=")[1].split("'")[0])
     except Exception:
         pass
     return 0.0
 
+
 def get_uptime():
     """Get system uptime formatted as days, hours, and minutes."""
     try:
-        with open('/proc/uptime', 'r') as f:
+        with open("/proc/uptime", "r") as f:
             uptime_seconds = float(f.read().split()[0])
             days = int(uptime_seconds // 86400)
             hours = int((uptime_seconds % 86400) // 3600)
@@ -115,152 +117,170 @@ def get_uptime():
     except Exception:
         return "Unknown"
 
+
 def get_svnr_live_status():
     """Read live dynamic status info written by the SVNR Rust plugin."""
     try:
         if os.path.exists(STATUS_PATH):
-            with open(STATUS_PATH, 'r') as f:
+            with open(STATUS_PATH, "r") as f:
                 data = json.load(f)
                 return {
-                    'cii': int(data.get('cii', 0)),
-                    'mcra_active': bool(data.get('mcra_active', False)),
-                    'is_learning_live': bool(data.get('is_learning', False)),
+                    "cii": int(data.get("cii", 0)),
+                    "mcra_active": bool(data.get("mcra_active", False)),
+                    "is_learning_live": bool(data.get("is_learning", False)),
                 }
     except Exception:
         pass
-    return {'cii': 0, 'mcra_active': False, 'is_learning_live': False}
+    return {"cii": 0, "mcra_active": False, "is_learning_live": False}
+
 
 def restart_pipeline():
     """Kill active processes, letting systemd restart the groovedsp pipeline."""
     try:
-        subprocess.run(['pkill', '-9', '-f', 'groovedsp/run.sh'], check=False)
-        subprocess.run(['pkill', '-9', '-f', 'run_backend.py'], check=False)
-        subprocess.run(['pkill', '-9', 'jackd'], check=False)
-        subprocess.run(['pkill', '-9', '-f', 'carla'], check=False)
-        subprocess.run(['pkill', '-9', '-f', 'jalv'], check=False)
-        subprocess.run(['pkill', '-9', 'carla-bridge-native'], check=False)
-        subprocess.run(['pkill', '-9', 'carla-single'], check=False)
+        subprocess.run(["pkill", "-9", "-f", "groovedsp/run.sh"], check=False)
+        subprocess.run(["pkill", "-9", "-f", "run_backend.py"], check=False)
+        subprocess.run(["pkill", "-9", "jackd"], check=False)
+        subprocess.run(["pkill", "-9", "-f", "carla"], check=False)
+        subprocess.run(["pkill", "-9", "-f", "jalv"], check=False)
+        subprocess.run(["pkill", "-9", "carla-bridge-native"], check=False)
+        subprocess.run(["pkill", "-9", "carla-single"], check=False)
         return True
     except Exception as e:
         print(f"Error restarting pipeline: {e}")
         return False
 
-@app.route('/')
+
+@app.route("/")
 def index():
     """Render the dashboard UI index page."""
     config = read_config()
     live = get_svnr_live_status()
     status = {
-        'running': get_pipeline_status(),
-        'cpu_usage': get_cpu_usage(),
-        'cpu_temp': get_cpu_temp(),
-        'uptime': get_uptime(),
-        'current_mode': config.get('current_mode', 'decrackle'),
-        'restoration_level': config.get('restoration_level', 50.0),
-        'svnr_learn': config.get('svnr_learn', 0.0),
-        'cii': live['cii'],
-        'mcra_active': live['mcra_active'],
-        'is_learning_live': live['is_learning_live'],
+        "running": get_pipeline_status(),
+        "cpu_usage": get_cpu_usage(),
+        "cpu_temp": get_cpu_temp(),
+        "uptime": get_uptime(),
+        "current_mode": config.get("current_mode", "decrackle"),
+        "restoration_level": config.get("restoration_level", 50.0),
+        "svnr_learn": config.get("svnr_learn", 0.0),
+        "cii": live["cii"],
+        "mcra_active": live["mcra_active"],
+        "is_learning_live": live["is_learning_live"],
     }
-    return render_template('index.html', status=status)
+    return render_template("index.html", status=status)
 
-@app.route('/set_mode', methods=['POST'])
+
+@app.route("/set_mode", methods=["POST"])
 def set_mode():
     """Apply new restoration pipeline processing mode."""
     data = request.get_json()
-    new_mode = data.get('mode', 'decrackle')
-    
+    new_mode = data.get("mode", "decrackle")
+
     config = read_config()
     if new_mode in ["pass-through", "decrackle", "delta"]:
-        config['current_mode'] = new_mode
+        config["current_mode"] = new_mode
         write_config(config)
-        
-        success = run_apply_settings()
-        return jsonify({
-            'success': success,
-            'mode': new_mode,
-            'message': 'Mode updated instantly' if success else 'Failed to apply settings'
-        })
-    
-    return jsonify({
-        'success': False,
-        'message': f'Invalid mode: {new_mode}'
-    }), 400
 
-@app.route('/set_restoration_level', methods=['POST'])
+        success = run_apply_settings()
+        return jsonify(
+            {
+                "success": success,
+                "mode": new_mode,
+                "message": "Mode updated instantly" if success else "Failed to apply settings",
+            }
+        )
+
+    return jsonify({"success": False, "message": f"Invalid mode: {new_mode}"}), 400
+
+
+@app.route("/set_restoration_level", methods=["POST"])
 def set_restoration_level():
     """Update restoration level intensity slider (0-100%)."""
     data = request.get_json()
-    level = data.get('value', 50.0)
+    level = data.get("value", 50.0)
     try:
         level_val = float(level)
         if not (0.0 <= level_val <= 100.0):
             raise ValueError()
     except ValueError:
-        return jsonify({
-            'success': False,
-            'message': 'Restoration level must be a number between 0 and 100'
-        }), 400
-        
-    config = read_config()
-    config['restoration_level'] = level_val
-    write_config(config)
-    
-    success = run_apply_settings()
-    return jsonify({
-        'success': success,
-        'value': level_val,
-        'message': 'Restoration level updated instantly' if success else 'Failed to apply settings'
-    })
+        return jsonify(
+            {
+                "success": False,
+                "message": "Restoration level must be a number between 0 and 100",
+            }
+        ), 400
 
-@app.route('/learn_noise', methods=['POST'])
+    config = read_config()
+    config["restoration_level"] = level_val
+    write_config(config)
+
+    success = run_apply_settings()
+    return jsonify(
+        {
+            "success": success,
+            "value": level_val,
+            "message": "Restoration level updated instantly" if success else "Failed to apply settings",
+        }
+    )
+
+
+@app.route("/learn_noise", methods=["POST"])
 def learn_noise():
     """Instruct the SVNR plugin to begin noise profiling."""
     config = read_config()
-    config['svnr_learn'] = 1.0
+    config["svnr_learn"] = 1.0
     write_config(config)
     success = run_apply_settings()
-    return jsonify({'success': success, 'message': 'Learning triggered successfully'})
+    return jsonify({"success": success, "message": "Learning triggered successfully"})
 
-@app.route('/reset_defaults', methods=['POST'])
+
+@app.route("/reset_defaults", methods=["POST"])
 def reset_defaults():
     """Reset configuration to recommendations."""
     DEFAULT_CONFIG = {
         "current_mode": "decrackle",
         "restoration_level": 50.0,
-        "svnr_learn": 0.0
+        "svnr_learn": 0.0,
     }
     write_config(DEFAULT_CONFIG)
     success = run_apply_settings()
-    return jsonify({
-        'success': success,
-        'config': DEFAULT_CONFIG,
-        'message': 'Reset to defaults' if success else 'Failed to apply defaults'
-    })
+    return jsonify(
+        {
+            "success": success,
+            "config": DEFAULT_CONFIG,
+            "message": "Reset to defaults" if success else "Failed to apply defaults",
+        }
+    )
 
-@app.route('/restart', methods=['POST'])
+
+@app.route("/restart", methods=["POST"])
 def restart():
     """Trigger manual restart of the JACK and plugin pipeline."""
     success = restart_pipeline()
-    return jsonify({
-        'success': success,
-        'message': 'Pipeline restarted' if success else 'Failed to restart pipeline'
-    })
+    return jsonify(
+        {
+            "success": success,
+            "message": "Pipeline restarted" if success else "Failed to restart pipeline",
+        }
+    )
 
-@app.route('/status')
+
+@app.route("/status")
 def status():
     """API endpoint to query dynamic system stats."""
     config = read_config()
     live = get_svnr_live_status()
-    return jsonify({
-        'running': get_pipeline_status(),
-        'cpu_usage': get_cpu_usage(),
-        'cpu_temp': get_cpu_temp(),
-        'uptime': get_uptime(),
-        'current_mode': config.get('current_mode', 'decrackle'),
-        'restoration_level': config.get('restoration_level', 50.0),
-        'svnr_learn': config.get('svnr_learn', 0.0),
-        'cii': live['cii'],
-        'mcra_active': live['mcra_active'],
-        'is_learning_live': live['is_learning_live'],
-    })
+    return jsonify(
+        {
+            "running": get_pipeline_status(),
+            "cpu_usage": get_cpu_usage(),
+            "cpu_temp": get_cpu_temp(),
+            "uptime": get_uptime(),
+            "current_mode": config.get("current_mode", "decrackle"),
+            "restoration_level": config.get("restoration_level", 50.0),
+            "svnr_learn": config.get("svnr_learn", 0.0),
+            "cii": live["cii"],
+            "mcra_active": live["mcra_active"],
+            "is_learning_live": live["is_learning_live"],
+        }
+    )

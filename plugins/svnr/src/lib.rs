@@ -1,12 +1,12 @@
 #![allow(non_camel_case_types)]
 
+use rustfft::{FftPlanner, num_complex::Complex32};
 use std::ffi::{c_char, c_void};
-use std::slice;
-use std::sync::{Mutex, Condvar, Arc, OnceLock};
-use std::thread;
 use std::fs::File;
 use std::io::{Read, Write};
-use rustfft::{FftPlanner, num_complex::Complex32};
+use std::slice;
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::thread;
 
 // ============================================================================
 // Constants and LADSPA Port Indices
@@ -23,7 +23,7 @@ const SVNR_FLOOR: usize = 7;
 const FFT_SIZE: usize = 1024;
 const HOP_SIZE: usize = 512;
 const BINS: usize = FFT_SIZE / 2 + 1; // 513 frequency bins (DC to Nyquist)
-const LEARN_FRAMES: usize = 280;      // ~3 seconds of audio at 48kHz for profiling
+const LEARN_FRAMES: usize = 280; // ~3 seconds of audio at 48kHz for profiling
 const LOOKAHEAD_SAMPLES: usize = 144; // ~3ms lookahead for transient prediction at 48kHz
 
 // ============================================================================
@@ -32,9 +32,9 @@ const LOOKAHEAD_SAMPLES: usize = 144; // ~3ms lookahead for transient prediction
 // A half-window of 47 frames represents a ~0.5-second observation window.
 // ============================================================================
 const MCRA_HALF_WINDOW: usize = 47;
-const MCRA_ALPHA_S: f32 = 0.92;      // Power spectrum recursive smoothing factor
-const MCRA_DELTA: f32 = 2.5;         // Signal presence decision threshold (ratio)
-const MCRA_ALPHA_D_SLOW: f32 = 1.0;  // FREEZE tracking (alpha = 1.0) when music is detected
+const MCRA_ALPHA_S: f32 = 0.92; // Power spectrum recursive smoothing factor
+const MCRA_DELTA: f32 = 2.5; // Signal presence decision threshold (ratio)
+const MCRA_ALPHA_D_SLOW: f32 = 1.0; // FREEZE tracking (alpha = 1.0) when music is detected
 const MCRA_ALPHA_D_FAST: f32 = 0.85; // Faster tracker update speed when silent/noise-only
 
 const V_MAX: f32 = 20.0;
@@ -43,47 +43,29 @@ const LUT_STEPS: usize = 200;
 // Precalculated Look-Up Table (LUT) for the confluent hypergeometric function factor
 // M(a; b; v) used in Ephraim-Malah gain calculation to avoid expensive math per bin.
 const M_V_LUT: [f32; 201] = [
-    1.000000, 1.049385, 1.097581, 1.144644, 1.190627,
-    1.235582, 1.279556, 1.322592, 1.364734, 1.406022,
-    1.446491, 1.486179, 1.525117, 1.563338, 1.600871,
-    1.637745, 1.673985, 1.709618, 1.744666, 1.779153,
-    1.813100, 1.846527, 1.879453, 1.911897, 1.943876,
-    1.975406, 2.006503, 2.037183, 2.067459, 2.097344,
-    2.126853, 2.155996, 2.184785, 2.213233, 2.241349,
-    2.269143, 2.296626, 2.323806, 2.350692, 2.377294,
-    2.403619, 2.429674, 2.455468, 2.481008, 2.506300,
-    2.531350, 2.556167, 2.580754, 2.605119, 2.629266,
-    2.653202, 2.676931, 2.700458, 2.723789, 2.746928,
-    2.769879, 2.792646, 2.815234, 2.837647, 2.859889,
-    2.881963, 2.903873, 2.925622, 2.947214, 2.968653,
-    2.989940, 3.011080, 3.032075, 3.052928, 3.073642,
-    3.094219, 3.114663, 3.134975, 3.155159, 3.175215,
-    3.195148, 3.214959, 3.234650, 3.254223, 3.273680,
-    3.293024, 3.312256, 3.331378, 3.350393, 3.369301,
-    3.388104, 3.406805, 3.425404, 3.443905, 3.462307,
-    3.480612, 3.498823, 3.516940, 3.534965, 3.552899,
-    3.570744, 3.588501, 3.606170, 3.623755, 3.641255,
-    3.658672, 3.676006, 3.693260, 3.710435, 3.727530,
-    3.744548, 3.761490, 3.778356, 3.795147, 3.811865,
-    3.828510, 3.845084, 3.861586, 3.878019, 3.894383,
-    3.910679, 3.926907, 3.943069, 3.959166, 3.975197,
-    3.991164, 4.007068, 4.022909, 4.038689, 4.054407,
-    4.070065, 4.085663, 4.101202, 4.116682, 4.132105,
-    4.147470, 4.162779, 4.178032, 4.193230, 4.208373,
-    4.223462, 4.238498, 4.253480, 4.268410, 4.283289,
-    4.298115, 4.312891, 4.327617, 4.342293, 4.356920,
-    4.371498, 4.386027, 4.400509, 4.414943, 4.429331,
-    4.443671, 4.457966, 4.472216, 4.486420, 4.500579,
-    4.514695, 4.528766, 4.542794, 4.556778, 4.570720,
-    4.584620, 4.598478, 4.612294, 4.626069, 4.639804,
-    4.653498, 4.667151, 4.680765, 4.694340, 4.707875,
-    4.721372, 4.734831, 4.748251, 4.761634, 4.774979,
-    4.788287, 4.801558, 4.814793, 4.827991, 4.841154,
-    4.854281, 4.867372, 4.880429, 4.893451, 4.906438,
-    4.919391, 4.932310, 4.945195, 4.958047, 4.970866,
-    4.983652, 4.996405, 5.009126, 5.021814, 5.034471,
-    5.047096, 5.059690, 5.072252, 5.084783, 5.097284,
-    5.109754,
+    1.000000, 1.049385, 1.097581, 1.144644, 1.190627, 1.235582, 1.279556, 1.322592, 1.364734,
+    1.406022, 1.446491, 1.486179, 1.525117, 1.563338, 1.600871, 1.637745, 1.673985, 1.709618,
+    1.744666, 1.779153, 1.813100, 1.846527, 1.879453, 1.911897, 1.943876, 1.975406, 2.006503,
+    2.037183, 2.067459, 2.097344, 2.126853, 2.155996, 2.184785, 2.213233, 2.241349, 2.269143,
+    2.296626, 2.323806, 2.350692, 2.377294, 2.403619, 2.429674, 2.455468, 2.481008, 2.506300,
+    2.531350, 2.556167, 2.580754, 2.605119, 2.629266, 2.653202, 2.676931, 2.700458, 2.723789,
+    2.746928, 2.769879, 2.792646, 2.815234, 2.837647, 2.859889, 2.881963, 2.903873, 2.925622,
+    2.947214, 2.968653, 2.989940, 3.011080, 3.032075, 3.052928, 3.073642, 3.094219, 3.114663,
+    3.134975, 3.155159, 3.175215, 3.195148, 3.214959, 3.234650, 3.254223, 3.273680, 3.293024,
+    3.312256, 3.331378, 3.350393, 3.369301, 3.388104, 3.406805, 3.425404, 3.443905, 3.462307,
+    3.480612, 3.498823, 3.516940, 3.534965, 3.552899, 3.570744, 3.588501, 3.606170, 3.623755,
+    3.641255, 3.658672, 3.676006, 3.693260, 3.710435, 3.727530, 3.744548, 3.761490, 3.778356,
+    3.795147, 3.811865, 3.828510, 3.845084, 3.861586, 3.878019, 3.894383, 3.910679, 3.926907,
+    3.943069, 3.959166, 3.975197, 3.991164, 4.007068, 4.022909, 4.038689, 4.054407, 4.070065,
+    4.085663, 4.101202, 4.116682, 4.132105, 4.147470, 4.162779, 4.178032, 4.193230, 4.208373,
+    4.223462, 4.238498, 4.253480, 4.268410, 4.283289, 4.298115, 4.312891, 4.327617, 4.342293,
+    4.356920, 4.371498, 4.386027, 4.400509, 4.414943, 4.429331, 4.443671, 4.457966, 4.472216,
+    4.486420, 4.500579, 4.514695, 4.528766, 4.542794, 4.556778, 4.570720, 4.584620, 4.598478,
+    4.612294, 4.626069, 4.639804, 4.653498, 4.667151, 4.680765, 4.694340, 4.707875, 4.721372,
+    4.734831, 4.748251, 4.761634, 4.774979, 4.788287, 4.801558, 4.814793, 4.827991, 4.841154,
+    4.854281, 4.867372, 4.880429, 4.893451, 4.906438, 4.919391, 4.932310, 4.945195, 4.958047,
+    4.970866, 4.983652, 4.996405, 5.009126, 5.021814, 5.034471, 5.047096, 5.059690, 5.072252,
+    5.084783, 5.097284, 5.109754,
 ];
 
 // ============================================================================
@@ -128,7 +110,10 @@ struct HighPassFilter {
 
 impl HighPassFilter {
     fn new() -> Self {
-        Self { prev_x: 0.0, prev_y: 0.0 }
+        Self {
+            prev_x: 0.0,
+            prev_y: 0.0,
+        }
     }
     fn process(&mut self, x: f32) -> f32 {
         let y = 0.56 * (self.prev_y + x - self.prev_x);
@@ -161,18 +146,18 @@ impl TkeoDetector {
         self.history[0] = self.history[1];
         self.history[1] = self.history[2];
         self.history[2] = y;
-        
+
         // TKEO operator: psi(n) = x(n)^2 - x(n-1)*x(n-2)
         let tkeo = (self.history[1] * self.history[1] - self.history[0] * self.history[2]).abs();
         self.mean_tkeo = 0.999 * self.mean_tkeo + 0.001 * tkeo;
-        
+
         let is_spike = tkeo > 15.0 * self.mean_tkeo && tkeo > 0.0001;
-        
+
         // Slow decay (~500ms window at 48kHz) to track rolling spike density
         let spike_val = if is_spike { 1.0_f32 } else { 0.0_f32 };
         self.spike_density = 0.9999 * self.spike_density + 0.0001 * spike_val;
         self.cii = (self.spike_density * 500.0).clamp(0.0, 1.0);
-        
+
         is_spike
     }
 }
@@ -208,12 +193,12 @@ impl McraState {
         for i in 0..BINS {
             let power = noise_profile[i] * noise_profile[i];
             self.noise_est[i] = power.max(1e-15);
-            self.p_smooth[i]  = power.max(1e-15);
+            self.p_smooth[i] = power.max(1e-15);
             self.min_buf_a[i] = power.max(1e-15);
             self.min_buf_b[i] = power.max(1e-15);
         }
         self.initialized = true;
-        self.min_counter  = 0;
+        self.min_counter = 0;
     }
 
     /// Processes a single FFT frame magnitude spectrum.
@@ -253,7 +238,7 @@ impl McraState {
         // Apply presence indicator and calculate updated noise power per bin
         for i in 0..BINS {
             let p_min = self.min_buf_a[i].min(self.min_buf_b[i]).max(1e-15);
-            let ratio  = self.p_smooth[i] / p_min;
+            let ratio = self.p_smooth[i] / p_min;
 
             // Indicator: 1.0 represents signal presence, 0.0 represents noise only
             let presence = if ratio > MCRA_DELTA { 1.0_f32 } else { 0.0_f32 };
@@ -336,9 +321,20 @@ pub struct LADSPA_Descriptor {
     port_names: *const *const c_char,
     port_range_hints: *const LADSPA_PortRangeHint,
     implementation_data: *mut c_void,
-    
-    instantiate: Option<extern "C" fn(descriptor: *const LADSPA_Descriptor, sample_rate: libc::c_ulong) -> LADSPA_Handle>,
-    connect_port: Option<extern "C" fn(instance: LADSPA_Handle, port: libc::c_ulong, data_location: *mut LADSPA_Data)>,
+
+    instantiate: Option<
+        extern "C" fn(
+            descriptor: *const LADSPA_Descriptor,
+            sample_rate: libc::c_ulong,
+        ) -> LADSPA_Handle,
+    >,
+    connect_port: Option<
+        extern "C" fn(
+            instance: LADSPA_Handle,
+            port: libc::c_ulong,
+            data_location: *mut LADSPA_Data,
+        ),
+    >,
     activate: Option<extern "C" fn(instance: LADSPA_Handle)>,
     run: Option<extern "C" fn(instance: LADSPA_Handle, sample_count: libc::c_ulong)>,
     run_adding: Option<extern "C" fn(instance: LADSPA_Handle, sample_count: libc::c_ulong)>,
@@ -446,14 +442,14 @@ struct SvnrPlugin {
 static DESCRIPTOR: OnceLock<LADSPA_Descriptor> = OnceLock::new();
 
 static PORT_DESCRIPTORS: [LADSPA_PortDescriptor; 8] = [
-    LADSPA_PORT_INPUT | LADSPA_PORT_AUDIO,                         // L_IN
-    LADSPA_PORT_INPUT | LADSPA_PORT_AUDIO,                         // R_IN
-    LADSPA_PORT_OUTPUT | LADSPA_PORT_AUDIO,                        // L_OUT
-    LADSPA_PORT_OUTPUT | LADSPA_PORT_AUDIO,                        // R_OUT
-    LADSPA_PORT_INPUT | LADSPA_PORT_CONTROL,                       // BYPASS
-    LADSPA_PORT_INPUT | LADSPA_PORT_OUTPUT | LADSPA_PORT_CONTROL,  // LEARN
-    LADSPA_PORT_INPUT | LADSPA_PORT_CONTROL,                       // STRENGTH
-    LADSPA_PORT_INPUT | LADSPA_PORT_CONTROL,                       // FLOOR
+    LADSPA_PORT_INPUT | LADSPA_PORT_AUDIO,   // L_IN
+    LADSPA_PORT_INPUT | LADSPA_PORT_AUDIO,   // R_IN
+    LADSPA_PORT_OUTPUT | LADSPA_PORT_AUDIO,  // L_OUT
+    LADSPA_PORT_OUTPUT | LADSPA_PORT_AUDIO,  // R_OUT
+    LADSPA_PORT_INPUT | LADSPA_PORT_CONTROL, // BYPASS
+    LADSPA_PORT_INPUT | LADSPA_PORT_OUTPUT | LADSPA_PORT_CONTROL, // LEARN
+    LADSPA_PORT_INPUT | LADSPA_PORT_CONTROL, // STRENGTH
+    LADSPA_PORT_INPUT | LADSPA_PORT_CONTROL, // FLOOR
 ];
 
 struct PortNamesWrapper([*const c_char; 8]);
@@ -471,14 +467,50 @@ static PORT_NAMES: PortNamesWrapper = PortNamesWrapper([
 ]);
 
 static PORT_RANGE_HINTS: [LADSPA_PortRangeHint; 8] = [
-    LADSPA_PortRangeHint { hint_descriptor: 0, lower_bound: 0.0, upper_bound: 0.0 },
-    LADSPA_PortRangeHint { hint_descriptor: 0, lower_bound: 0.0, upper_bound: 0.0 },
-    LADSPA_PortRangeHint { hint_descriptor: 0, lower_bound: 0.0, upper_bound: 0.0 },
-    LADSPA_PortRangeHint { hint_descriptor: 0, lower_bound: 0.0, upper_bound: 0.0 },
-    LADSPA_PortRangeHint { hint_descriptor: LADSPA_HINT_TOGGLED | LADSPA_HINT_DEFAULT_0, lower_bound: 0.0, upper_bound: 0.0 },
-    LADSPA_PortRangeHint { hint_descriptor: LADSPA_HINT_TOGGLED | LADSPA_HINT_DEFAULT_0, lower_bound: 0.0, upper_bound: 0.0 },
-    LADSPA_PortRangeHint { hint_descriptor: LADSPA_HINT_BOUNDED_BELOW | LADSPA_HINT_BOUNDED_ABOVE | LADSPA_HINT_DEFAULT_1, lower_bound: 0.0, upper_bound: 10.0 },
-    LADSPA_PortRangeHint { hint_descriptor: LADSPA_HINT_BOUNDED_BELOW | LADSPA_HINT_BOUNDED_ABOVE | LADSPA_HINT_DEFAULT_LOW, lower_bound: 0.001, upper_bound: 0.50 },
+    LADSPA_PortRangeHint {
+        hint_descriptor: 0,
+        lower_bound: 0.0,
+        upper_bound: 0.0,
+    },
+    LADSPA_PortRangeHint {
+        hint_descriptor: 0,
+        lower_bound: 0.0,
+        upper_bound: 0.0,
+    },
+    LADSPA_PortRangeHint {
+        hint_descriptor: 0,
+        lower_bound: 0.0,
+        upper_bound: 0.0,
+    },
+    LADSPA_PortRangeHint {
+        hint_descriptor: 0,
+        lower_bound: 0.0,
+        upper_bound: 0.0,
+    },
+    LADSPA_PortRangeHint {
+        hint_descriptor: LADSPA_HINT_TOGGLED | LADSPA_HINT_DEFAULT_0,
+        lower_bound: 0.0,
+        upper_bound: 0.0,
+    },
+    LADSPA_PortRangeHint {
+        hint_descriptor: LADSPA_HINT_TOGGLED | LADSPA_HINT_DEFAULT_0,
+        lower_bound: 0.0,
+        upper_bound: 0.0,
+    },
+    LADSPA_PortRangeHint {
+        hint_descriptor: LADSPA_HINT_BOUNDED_BELOW
+            | LADSPA_HINT_BOUNDED_ABOVE
+            | LADSPA_HINT_DEFAULT_1,
+        lower_bound: 0.0,
+        upper_bound: 10.0,
+    },
+    LADSPA_PortRangeHint {
+        hint_descriptor: LADSPA_HINT_BOUNDED_BELOW
+            | LADSPA_HINT_BOUNDED_ABOVE
+            | LADSPA_HINT_DEFAULT_LOW,
+        lower_bound: 0.001,
+        upper_bound: 0.50,
+    },
 ];
 
 extern "C" fn instantiate_svnr(
@@ -491,7 +523,8 @@ extern "C" fn instantiate_svnr(
     // Hann Window setup (satisfies constant-overlap-add constraint)
     let mut window = vec![0.0; FFT_SIZE];
     for i in 0..FFT_SIZE {
-        window[i] = 0.5 * (1.0 - ((2.0 * std::f32::consts::PI * i as f32) / (FFT_SIZE - 1) as f32).cos());
+        window[i] =
+            0.5 * (1.0 - ((2.0 * std::f32::consts::PI * i as f32) / (FFT_SIZE - 1) as f32).cos());
     }
 
     // Attempt to restore noise fingerprint baseline from XDG config directory
@@ -500,10 +533,7 @@ extern "C" fn instantiate_svnr(
             if metadata.len() == (BINS * 2 * 4) as u64 {
                 let mut temp = vec![0.0; BINS * 2];
                 let bytes: &mut [u8] = unsafe {
-                    slice::from_raw_parts_mut(
-                        temp.as_mut_ptr() as *mut u8,
-                        temp.len() * 4,
-                    )
+                    slice::from_raw_parts_mut(temp.as_mut_ptr() as *mut u8, temp.len() * 4)
                 };
                 if f.read_exact(bytes).is_ok() {
                     left.noise_profile.copy_from_slice(&temp[0..BINS]);
@@ -541,7 +571,7 @@ extern "C" fn instantiate_svnr(
             if state.thread_should_exit {
                 break;
             }
-            
+
             let temp_buffer = state.write_buffer.clone();
             state.write_pending = false;
             drop(state);
@@ -549,10 +579,7 @@ extern "C" fn instantiate_svnr(
             let f_path = get_fingerprint_path();
             if let Ok(mut f) = File::create(&f_path) {
                 let bytes: &[u8] = unsafe {
-                    slice::from_raw_parts(
-                        temp_buffer.as_ptr() as *const u8,
-                        temp_buffer.len() * 4,
-                    )
+                    slice::from_raw_parts(temp_buffer.as_ptr() as *const u8, temp_buffer.len() * 4)
                 };
                 if f.write_all(bytes).is_ok() {
                     println!("[SVNR] Successfully wrote fingerprint to {}", f_path);
@@ -648,7 +675,7 @@ fn process_stereo(
             .zip(&plugin.window)
             .map(|(&x, &w)| Complex32::new(x * w, 0.0))
             .collect();
-            
+
         let mut fft_in_r: Vec<Complex32> = plugin.right.input_fifo[0..FFT_SIZE]
             .iter()
             .zip(&plugin.window)
@@ -797,28 +824,35 @@ fn process_stereo(
                     let noise_sq_l = noise_val_l * noise_val_l + 1e-10;
                     let signal_sq_l = l_mag * l_mag;
                     let mut gamma_l = signal_sq_l / noise_sq_l;
-                    
+
                     // Noise Masking Threshold: bypass suppression for highly dominant bins
                     let mask_threshold = signal_sq_l * 0.001; // -30dB
-                    let effective_noise_sq = if noise_sq_l < mask_threshold { 1e-10 } else { noise_sq_l };
+                    let effective_noise_sq = if noise_sq_l < mask_threshold {
+                        1e-10
+                    } else {
+                        noise_sq_l
+                    };
                     if effective_noise_sq == 1e-10 {
                         gamma_l = 1000.0;
                     }
-                    
+
                     // Decision-Directed a priori SNR estimation (prevents musical noise musical artifacts)
                     let alpha_dd = 0.98;
-                    let prev_clean_sq = plugin.left.prev_clean_mag[i] * plugin.left.prev_clean_mag[i];
-                    let xi_l = alpha_dd * (prev_clean_sq / noise_sq_l) + (1.0 - alpha_dd) * (gamma_l - 1.0).max(0.0);
-                    
+                    let prev_clean_sq =
+                        plugin.left.prev_clean_mag[i] * plugin.left.prev_clean_mag[i];
+                    let xi_l = alpha_dd * (prev_clean_sq / noise_sq_l)
+                        + (1.0 - alpha_dd) * (gamma_l - 1.0).max(0.0);
+
                     let em_gain_raw = ephraim_malah_gain(xi_l, gamma_l);
                     let em_gain = (1.0 - (1.0 - em_gain_raw) * alpha_l).clamp(0.0, 1.0);
-                    
+
                     let min_floor_l = noise_val_l * floor_val * 2.0;
                     let clean_mag_l = (l_mag * em_gain).max(min_floor_l).min(l_mag);
                     plugin.left.prev_clean_mag[i] = clean_mag_l;
-                    
+
                     let target_gain_l = clean_mag_l / l_mag.max(1e-6);
-                    plugin.left.gain_smooth[i] = 0.7 * plugin.left.gain_smooth[i] + 0.3 * target_gain_l;
+                    plugin.left.gain_smooth[i] =
+                        0.7 * plugin.left.gain_smooth[i] + 0.3 * target_gain_l;
                     out_l_re *= plugin.left.gain_smooth[i];
                     out_l_im *= plugin.left.gain_smooth[i];
                 } else {
@@ -838,26 +872,33 @@ fn process_stereo(
                     let noise_sq_r = noise_val_r * noise_val_r + 1e-10;
                     let signal_sq_r = r_mag * r_mag;
                     let mut gamma_r = signal_sq_r / noise_sq_r;
-                    
+
                     let mask_threshold = signal_sq_r * 0.001; // -30dB
-                    let effective_noise_sq = if noise_sq_r < mask_threshold { 1e-10 } else { noise_sq_r };
+                    let effective_noise_sq = if noise_sq_r < mask_threshold {
+                        1e-10
+                    } else {
+                        noise_sq_r
+                    };
                     if effective_noise_sq == 1e-10 {
                         gamma_r = 1000.0;
                     }
-                    
+
                     let alpha_dd = 0.98;
-                    let prev_clean_sq = plugin.right.prev_clean_mag[i] * plugin.right.prev_clean_mag[i];
-                    let xi_r = alpha_dd * (prev_clean_sq / noise_sq_r) + (1.0 - alpha_dd) * (gamma_r - 1.0).max(0.0);
-                    
+                    let prev_clean_sq =
+                        plugin.right.prev_clean_mag[i] * plugin.right.prev_clean_mag[i];
+                    let xi_r = alpha_dd * (prev_clean_sq / noise_sq_r)
+                        + (1.0 - alpha_dd) * (gamma_r - 1.0).max(0.0);
+
                     let em_gain_raw = ephraim_malah_gain(xi_r, gamma_r);
                     let em_gain = (1.0 - (1.0 - em_gain_raw) * alpha_r).clamp(0.0, 1.0);
-                    
+
                     let min_floor_r = noise_val_r * floor_val * 2.0;
                     let clean_mag_r = (r_mag * em_gain).max(min_floor_r).min(r_mag);
                     plugin.right.prev_clean_mag[i] = clean_mag_r;
-                    
+
                     let target_gain_r = clean_mag_r / r_mag.max(1e-6);
-                    plugin.right.gain_smooth[i] = 0.7 * plugin.right.gain_smooth[i] + 0.3 * target_gain_r;
+                    plugin.right.gain_smooth[i] =
+                        0.7 * plugin.right.gain_smooth[i] + 0.3 * target_gain_r;
                     out_r_re *= plugin.right.gain_smooth[i];
                     out_r_im *= plugin.right.gain_smooth[i];
                 } else {
@@ -896,8 +937,14 @@ fn process_stereo(
         }
 
         // Shift FIFOs by HOP_SIZE
-        plugin.left.input_fifo.copy_within(HOP_SIZE..FFT_SIZE*2, 0);
-        plugin.right.input_fifo.copy_within(HOP_SIZE..FFT_SIZE*2, 0);
+        plugin
+            .left
+            .input_fifo
+            .copy_within(HOP_SIZE..FFT_SIZE * 2, 0);
+        plugin
+            .right
+            .input_fifo
+            .copy_within(HOP_SIZE..FFT_SIZE * 2, 0);
         plugin.left.fifo_fill -= HOP_SIZE;
         plugin.right.fifo_fill -= HOP_SIZE;
     }
@@ -909,10 +956,16 @@ fn process_stereo(
     }
 
     // Shift accumulation buffers
-    plugin.left.output_accum.copy_within(HOP_SIZE..FFT_SIZE*2, 0);
-    plugin.left.output_accum[HOP_SIZE..FFT_SIZE*2].fill(0.0);
-    plugin.right.output_accum.copy_within(HOP_SIZE..FFT_SIZE*2, 0);
-    plugin.right.output_accum[HOP_SIZE..FFT_SIZE*2].fill(0.0);
+    plugin
+        .left
+        .output_accum
+        .copy_within(HOP_SIZE..FFT_SIZE * 2, 0);
+    plugin.left.output_accum[HOP_SIZE..FFT_SIZE * 2].fill(0.0);
+    plugin
+        .right
+        .output_accum
+        .copy_within(HOP_SIZE..FFT_SIZE * 2, 0);
+    plugin.right.output_accum[HOP_SIZE..FFT_SIZE * 2].fill(0.0);
 }
 
 // ============================================================================
@@ -939,7 +992,9 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
             rms_sum += (in_l[i] * in_l[i] + in_r[i] * in_r[i]) as f64;
         }
     }
-    let block_rms = ((rms_sum / (2.0 * (if sample_count > 0 { sample_count } else { 1 }) as f64)) as f32).sqrt();
+    let block_rms = ((rms_sum / (2.0 * (if sample_count > 0 { sample_count } else { 1 }) as f64))
+        as f32)
+        .sqrt();
 
     // Auto-calibration state machine:
     // 1. Detects continuous silence for 10s (lead-in setup).
@@ -988,10 +1043,18 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
     let mut strength = unsafe { *plugin.port_strength };
     let mut floor_val = unsafe { *plugin.port_floor };
 
-    if strength < 0.0 { strength = 0.0; }
-    if strength > 10.0 { strength = 10.0; }
-    if floor_val < 0.001 { floor_val = 0.001; }
-    if floor_val > 0.5 { floor_val = 0.5; }
+    if strength < 0.0 {
+        strength = 0.0;
+    }
+    if strength > 10.0 {
+        strength = 10.0;
+    }
+    if floor_val < 0.001 {
+        floor_val = 0.001;
+    }
+    if floor_val > 0.5 {
+        floor_val = 0.5;
+    }
 
     if learn_signal && !plugin.is_learning {
         plugin.learn_accum_l.fill(0.0);
@@ -1026,8 +1089,10 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
                 out_r[processed + i] = plugin.right.delay_line[plugin.right.delay_ptr];
                 plugin.right.delay_line[plugin.right.delay_ptr] = val_r;
 
-                plugin.left.delay_ptr = (plugin.left.delay_ptr + 1) % (HOP_SIZE + LOOKAHEAD_SAMPLES);
-                plugin.right.delay_ptr = (plugin.right.delay_ptr + 1) % (HOP_SIZE + LOOKAHEAD_SAMPLES);
+                plugin.left.delay_ptr =
+                    (plugin.left.delay_ptr + 1) % (HOP_SIZE + LOOKAHEAD_SAMPLES);
+                plugin.right.delay_ptr =
+                    (plugin.right.delay_ptr + 1) % (HOP_SIZE + LOOKAHEAD_SAMPLES);
 
                 plugin.left.lookahead_delay[plugin.left.lookahead_ptr] = val_l;
                 plugin.right.lookahead_delay[plugin.right.lookahead_ptr] = val_r;
@@ -1114,16 +1179,24 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
             if plugin.learn_frame_count >= LEARN_FRAMES {
                 // Average out the accumulated spectra
                 for bin in 0..BINS {
-                    plugin.left.noise_profile[bin] = plugin.learn_accum_l[bin] / (LEARN_FRAMES as f32);
-                    plugin.right.noise_profile[bin] = plugin.learn_accum_r[bin] / (LEARN_FRAMES as f32);
+                    plugin.left.noise_profile[bin] =
+                        plugin.learn_accum_l[bin] / (LEARN_FRAMES as f32);
+                    plugin.right.noise_profile[bin] =
+                        plugin.learn_accum_r[bin] / (LEARN_FRAMES as f32);
                 }
                 plugin.left.profile_loaded = true;
                 plugin.right.profile_loaded = true;
                 plugin.is_learning = false;
 
                 // Re-seed MCRA from baseline
-                plugin.left.mcra.seed_from_profile(&plugin.left.noise_profile);
-                plugin.right.mcra.seed_from_profile(&plugin.right.noise_profile);
+                plugin
+                    .left
+                    .mcra
+                    .seed_from_profile(&plugin.left.noise_profile);
+                plugin
+                    .right
+                    .mcra
+                    .seed_from_profile(&plugin.right.noise_profile);
 
                 unsafe {
                     *plugin.port_learn = 0.0;
@@ -1223,7 +1296,11 @@ mod tests {
     fn test_ephraim_malah_bounds() {
         // High SNR should have gain close to 1.0 (no attenuation)
         let gain_high = ephraim_malah_gain(100.0, 100.0);
-        assert!(gain_high > 0.95 && gain_high <= 1.0, "High SNR gain was {}", gain_high);
+        assert!(
+            gain_high > 0.95 && gain_high <= 1.0,
+            "High SNR gain was {}",
+            gain_high
+        );
 
         // Low SNR should have gain close to 0.0 (aggressive attenuation)
         let gain_low = ephraim_malah_gain(1e-5, 0.001);
@@ -1242,13 +1319,17 @@ mod tests {
         for _ in 0..100 {
             output = hp.process(1.0);
         }
-        assert!(output.abs() < 0.01, "DC offset was not filtered, output was {}", output);
+        assert!(
+            output.abs() < 0.01,
+            "DC offset was not filtered, output was {}",
+            output
+        );
     }
 
     #[test]
     fn test_tkeo_detection() {
         let mut detector = TkeoDetector::new();
-        
+
         // Clean low-energy input
         for _ in 0..50 {
             detector.process(0.0);
@@ -1269,9 +1350,13 @@ mod tests {
         let mut mcra = McraState::new();
         let profile = vec![0.05; BINS];
         mcra.seed_from_profile(&profile);
-        
+
         assert!(mcra.initialized);
         let magnitude = mcra.noise_magnitude(10);
-        assert!((magnitude - 0.05).abs() < 1e-5, "Seeded MCRA magnitude was {}", magnitude);
+        assert!(
+            (magnitude - 0.05).abs() < 1e-5,
+            "Seeded MCRA magnitude was {}",
+            magnitude
+        );
     }
 }

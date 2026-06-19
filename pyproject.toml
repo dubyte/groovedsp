@@ -1,0 +1,21 @@
+[tool.ruff]
+# Target Python version
+target-version = "py311"
+line-length = 120
+
+[tool.ruff.lint]
+# Select standard rules (Pyflakes, pycodestyle)
+select = ["E", "F", "W"]
+
+# Global ignores
+ignore = [
+    "E402", # Allow module level imports not at top of file (needed for dynamic sys.path updates)
+    "E501"  # Ignore line length limits
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Ignore unused import warning in Flask app init since routes need to be imported to register
+"backend/app/__init__.py" = ["F401"]
+
+# Ignore star imports and undefined references in backend script since Carla uses star imports
+"backend/run_backend.py" = ["F403", "F405"]

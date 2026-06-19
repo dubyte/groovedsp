@@ -13,6 +13,7 @@ in_clean = client.inports.register("in_clean")
 raw_data = []
 clean_data = []
 
+
 @client.set_process_callback
 def process(frames):
     global raw_data, clean_data
@@ -25,6 +26,7 @@ def process(frames):
             clean_data.extend(clean_arr.tolist())
     except Exception:
         pass
+
 
 client.activate()
 time.sleep(0.2)
@@ -50,8 +52,9 @@ if len(raw_data) == 0 or len(clean_data) == 0:
     print("Error: Captured empty buffer.")
     sys.exit(1)
 
+
 def write_wav(filename, data):
-    with wave.open(filename, 'wb') as w:
+    with wave.open(filename, "wb") as w:
         w.setnchannels(1)
         w.setsampwidth(2)
         w.setframerate(48000)
@@ -59,10 +62,13 @@ def write_wav(filename, data):
         packed_data = bytearray()
         for x in data:
             val = int(x * 32767)
-            if val > 32767: val = 32767
-            elif val < -32768: val = -32768
-            packed_data.extend(struct.pack('<h', val))
+            if val > 32767:
+                val = 32767
+            elif val < -32768:
+                val = -32768
+            packed_data.extend(struct.pack("<h", val))
         w.writeframes(packed_data)
+
 
 # Save to dynamic XDG config directory captures/ folder
 CAPTURES_DIR = os.path.expanduser("~/.config/groovedsp/captures")
@@ -76,8 +82,8 @@ write_wav(clean_path, clean_data)
 print(f"Saved {raw_path} and {clean_path} successfully.")
 
 # Calculate RMS
-raw_rms = math.sqrt(sum(x*x for x in raw_data)/len(raw_data))
-clean_rms = math.sqrt(sum(x*x for x in clean_data)/len(clean_data))
+raw_rms = math.sqrt(sum(x * x for x in raw_data) / len(raw_data))
+clean_rms = math.sqrt(sum(x * x for x in clean_data) / len(clean_data))
 print(f"Raw RMS: {raw_rms:.6f}")
 print(f"Clean RMS: {clean_rms:.6f}")
 print(f"Reduction: {(raw_rms - clean_rms) / (raw_rms if raw_rms > 0 else 1) * 100:.1f}%")
