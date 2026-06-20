@@ -1199,7 +1199,7 @@
         // Reset all settings to recommended defaults
         async function resetDefaults() {
             if (!confirm('Reset all settings to recommended defaults?')) return;
-            
+
             showToast('Resetting to defaults...');
             try {
                 const response = await fetch('/reset_defaults', { method: 'POST' });
@@ -1213,23 +1213,6 @@
             } catch (err) {
                 console.error(err);
                 showToast('Network error resetting defaults', 'error');
-            }
-        }
-        async function restartEngine() {
-            if (!confirm('Are you sure you want to restart the audio pipeline? Audio will cut out briefly.')) return;
-            
-            showToast('Restarting audio engine...');
-            try {
-                const response = await fetch('/restart', { method: 'POST' });
-                const data = await response.json();
-                if (data.success) {
-                    showToast('Engine restart signal sent');
-                } else {
-                    showToast('Failed to restart engine', 'error');
-                }
-            } catch (err) {
-                console.error(err);
-                showToast('Network error restarting engine', 'error');
             }
         }
 

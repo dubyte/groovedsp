@@ -79,7 +79,7 @@ PROFILE_MAPS = {
     },
     "noise_only": {
         "decrackle_threshold_mul": 0.0,
-        "decrackle_drywet": 0.0,
+        "decrackle_drywet": 1.0,
         "debess_intense_mul": 0.0,
         "debess_sense_mul": 0.0,
         "svnr_strength_mul": 1.0,
