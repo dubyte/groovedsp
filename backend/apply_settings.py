@@ -142,10 +142,7 @@ def apply_jack_routing(mode):
     client_0 = find_jack_client_name("DeCrackle")
     client_2 = find_jack_client_name("DeBess")
 
-    print(f"Routing JACK client_0 (DeCrackle): {client_0}")
-    print(f"Routing JACK client_2 (DeBess): {client_2}")
-
-    # Disconnect everything first to clear the graph
+    # 1. Clean up any legacy parallel direct routings to prevent dry/wet mixing.
     subprocess.run(
         ["jack_disconnect", "system:capture_1", "system:playback_1"],
         stderr=subprocess.DEVNULL,
@@ -154,34 +151,6 @@ def apply_jack_routing(mode):
         ["jack_disconnect", "system:capture_2", "system:playback_2"],
         stderr=subprocess.DEVNULL,
     )
-
-    subprocess.run(
-        ["jack_disconnect", "system:capture_1", f"{client_0}:input_1"],
-        stderr=subprocess.DEVNULL,
-    )
-    subprocess.run(
-        ["jack_disconnect", "system:capture_2", f"{client_0}:input_2"],
-        stderr=subprocess.DEVNULL,
-    )
-
-    subprocess.run(
-        ["jack_disconnect", f"{client_0}:output_1", f"{client_2}:input_1"],
-        stderr=subprocess.DEVNULL,
-    )
-    subprocess.run(
-        ["jack_disconnect", f"{client_0}:output_2", f"{client_2}:input_2"],
-        stderr=subprocess.DEVNULL,
-    )
-
-    subprocess.run(
-        ["jack_disconnect", "system:capture_1", f"{client_2}:input_1"],
-        stderr=subprocess.DEVNULL,
-    )
-    subprocess.run(
-        ["jack_disconnect", "system:capture_2", f"{client_2}:input_2"],
-        stderr=subprocess.DEVNULL,
-    )
-
     subprocess.run(
         ["jack_disconnect", f"{client_2}:output_1", "system:playback_1"],
         stderr=subprocess.DEVNULL,
@@ -190,16 +159,6 @@ def apply_jack_routing(mode):
         ["jack_disconnect", f"{client_2}:output_2", "system:playback_2"],
         stderr=subprocess.DEVNULL,
     )
-
-    subprocess.run(
-        ["jack_disconnect", f"{client_2}:output_1", "SVNR:Input Left"],
-        stderr=subprocess.DEVNULL,
-    )
-    subprocess.run(
-        ["jack_disconnect", f"{client_2}:output_2", "SVNR:Input Right"],
-        stderr=subprocess.DEVNULL,
-    )
-
     subprocess.run(
         ["jack_disconnect", f"{client_0}:output_1", "system:playback_1"],
         stderr=subprocess.DEVNULL,
@@ -209,15 +168,6 @@ def apply_jack_routing(mode):
         stderr=subprocess.DEVNULL,
     )
     subprocess.run(
-        ["jack_disconnect", f"{client_0}:output_1", "SVNR:Input Left"],
-        stderr=subprocess.DEVNULL,
-    )
-    subprocess.run(
-        ["jack_disconnect", f"{client_0}:output_2", "SVNR:Input Right"],
-        stderr=subprocess.DEVNULL,
-    )
-
-    subprocess.run(
         ["jack_disconnect", "system:capture_1", "SVNR:Input Left"],
         stderr=subprocess.DEVNULL,
     )
@@ -225,38 +175,21 @@ def apply_jack_routing(mode):
         ["jack_disconnect", "system:capture_2", "SVNR:Input Right"],
         stderr=subprocess.DEVNULL,
     )
-    subprocess.run(
-        ["jack_disconnect", "SVNR:Output Left", "system:playback_1"],
-        stderr=subprocess.DEVNULL,
-    )
-    subprocess.run(
-        ["jack_disconnect", "SVNR:Output Right", "system:playback_2"],
-        stderr=subprocess.DEVNULL,
-    )
 
-    if mode == "pass-through":
-        # Direct connection (dry bypass)
-        subprocess.run(["jack_connect", "system:capture_1", "system:playback_1"])
-        subprocess.run(["jack_connect", "system:capture_2", "system:playback_2"])
-    elif mode == "delta":
-        # Stage 1 VSTs active in Delta mode, Stage 2 SVNR bypassed/skipped
-        subprocess.run(["jack_connect", "system:capture_1", f"{client_0}:input_1"])
-        subprocess.run(["jack_connect", "system:capture_2", f"{client_0}:input_2"])
-        subprocess.run(["jack_connect", f"{client_0}:output_1", f"{client_2}:input_1"])
-        subprocess.run(["jack_connect", f"{client_0}:output_2", f"{client_2}:input_2"])
-        subprocess.run(["jack_connect", f"{client_2}:output_1", "system:playback_1"])
-        subprocess.run(["jack_connect", f"{client_2}:output_2", "system:playback_2"])
-    else:
-        # Serial chaining: capture -> Stage 1a (DeCrackle) -> Stage 1b (DeBess) -> Stage 2 (SVNR) -> playback
-        subprocess.run(["jack_connect", "system:capture_1", f"{client_0}:input_1"])
-        subprocess.run(["jack_connect", "system:capture_2", f"{client_0}:input_2"])
-        subprocess.run(["jack_connect", f"{client_0}:output_1", f"{client_2}:input_1"])
-        subprocess.run(["jack_connect", f"{client_0}:output_2", f"{client_2}:input_2"])
-        subprocess.run(["jack_connect", f"{client_2}:output_1", "SVNR:Input Left"])
-        subprocess.run(["jack_connect", f"{client_2}:output_2", "SVNR:Input Right"])
+    # 2. Establish the static serial chain once. 
+    # jack_connect is idempotent: it returns an error (which we ignore) if already connected.
+    # By maintaining a static graph, we guarantee no audio dropouts during slider or mode changes.
+    subprocess.run(["jack_connect", "system:capture_1", f"{client_0}:input_1"], stderr=subprocess.DEVNULL)
+    subprocess.run(["jack_connect", "system:capture_2", f"{client_0}:input_2"], stderr=subprocess.DEVNULL)
+    
+    subprocess.run(["jack_connect", f"{client_0}:output_1", f"{client_2}:input_1"], stderr=subprocess.DEVNULL)
+    subprocess.run(["jack_connect", f"{client_0}:output_2", f"{client_2}:input_2"], stderr=subprocess.DEVNULL)
+    
+    subprocess.run(["jack_connect", f"{client_2}:output_1", "SVNR:Input Left"], stderr=subprocess.DEVNULL)
+    subprocess.run(["jack_connect", f"{client_2}:output_2", "SVNR:Input Right"], stderr=subprocess.DEVNULL)
 
-        subprocess.run(["jack_connect", "SVNR:Output Left", "system:playback_1"])
-        subprocess.run(["jack_connect", "SVNR:Output Right", "system:playback_2"])
+    subprocess.run(["jack_connect", "SVNR:Output Left", "system:playback_1"], stderr=subprocess.DEVNULL)
+    subprocess.run(["jack_connect", "SVNR:Output Right", "system:playback_2"], stderr=subprocess.DEVNULL)
 
 
 def main():
