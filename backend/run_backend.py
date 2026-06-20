@@ -63,6 +63,9 @@ def main():
 
     # Always load SVNR LADSPA plugin (Stage 2: noise reduction) at index 1
     svnr_path = os.path.join(HOME_DIR, ".ladspa/svnr.so")
+    if not os.path.exists(svnr_path):
+        svnr_path = "/usr/lib/ladspa/svnr.so"
+        
     print(f"Loading SVNR LADSPA plugin from {svnr_path}...")
     if not host.add_plugin(BINARY_NATIVE, PLUGIN_LADSPA, svnr_path, "SVNR", "svnr", 0, None, 0):
         print("Error: Failed to add SVNR LADSPA plugin. Exiting...")
