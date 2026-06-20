@@ -343,7 +343,7 @@ def main():
     else:
         effective_svnr_bypass = 1.0 if (mode == "pass-through" or mode == "delta") else pmap["svnr_bypass"]
 
-    svnr_strength_scaled = level_pct * 8.0 * pmap["svnr_strength_mul"]
+    svnr_strength_scaled = level_pct * 10.0 * pmap["svnr_strength_mul"]
     svnr_floor = 0.02
 
     print(
