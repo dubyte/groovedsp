@@ -204,14 +204,7 @@ def apply_jack_routing(mode):
         stderr=subprocess.DEVNULL,
     )
 
-    subprocess.run(
-        ["jack_disconnect", f"{client_2}:output_1", "SVNR:Input Left"],
-        stderr=subprocess.DEVNULL,
-    )
-    subprocess.run(
-        ["jack_disconnect", f"{client_2}:output_2", "SVNR:Input Right"],
-        stderr=subprocess.DEVNULL,
-    )
+
 
     subprocess.run(
         ["jack_disconnect", f"{client_0}:output_1", "system:playback_1"],
@@ -251,18 +244,6 @@ def apply_jack_routing(mode):
         # Direct connection (dry bypass)
         subprocess.run(["jack_connect", "system:capture_1", "system:playback_1"])
         subprocess.run(["jack_connect", "system:capture_2", "system:playback_2"])
-    elif mode == "delta":
-        # Serial chaining: capture -> Stage 1a (DeCrackle) -> Stage 1b (DeBess) -> Stage 2 (SVNR) -> playback
-        subprocess.run(["jack_connect", "system:capture_1", f"{client_0}:input_1"])
-        subprocess.run(["jack_connect", "system:capture_2", f"{client_0}:input_2"])
-        subprocess.run(["jack_connect", f"{client_0}:output_1", f"{client_2}:input_1"])
-        subprocess.run(["jack_connect", f"{client_0}:output_2", f"{client_2}:input_2"])
-        subprocess.run(["jack_connect", f"{client_2}:output_1", "SVNR:Input Left"])
-        subprocess.run(["jack_connect", f"{client_2}:output_2", "SVNR:Input Right"])
-        subprocess.run(["jack_connect", "system:capture_1", "SVNR:Raw Input Left"])
-        subprocess.run(["jack_connect", "system:capture_2", "SVNR:Raw Input Right"])
-        subprocess.run(["jack_connect", "SVNR:Output Left", "system:playback_1"])
-        subprocess.run(["jack_connect", "SVNR:Output Right", "system:playback_2"])
     else:
         # Serial chaining: capture -> Stage 1a (DeCrackle) -> Stage 1b (DeBess) -> Stage 2 (SVNR) -> playback
         subprocess.run(["jack_connect", "system:capture_1", f"{client_0}:input_1"])
@@ -271,8 +252,6 @@ def apply_jack_routing(mode):
         subprocess.run(["jack_connect", f"{client_0}:output_2", f"{client_2}:input_2"])
         subprocess.run(["jack_connect", f"{client_2}:output_1", "SVNR:Input Left"])
         subprocess.run(["jack_connect", f"{client_2}:output_2", "SVNR:Input Right"])
-        subprocess.run(["jack_connect", "system:capture_1", "SVNR:Raw Input Left"])
-        subprocess.run(["jack_connect", "system:capture_2", "SVNR:Raw Input Right"])
         subprocess.run(["jack_connect", "SVNR:Output Left", "system:playback_1"])
         subprocess.run(["jack_connect", "SVNR:Output Right", "system:playback_2"])
 
@@ -366,7 +345,7 @@ def main():
     if svnr_learn > 0.0:
         effective_svnr_bypass = 0.0
     else:
-        effective_svnr_bypass = 1.0 if (mode == "pass-through") else pmap["svnr_bypass"]
+        effective_svnr_bypass = 1.0 if mode == "pass-through" else pmap["svnr_bypass"]
 
     svnr_strength_scaled = level_pct * 10.0 * pmap["svnr_strength_mul"]
     svnr_floor = 0.02 * cartridge_peak
@@ -374,15 +353,11 @@ def main():
     print(
         f"Sending SVNR settings: Bypass={effective_svnr_bypass}, Learn={svnr_learn}, Strength={svnr_strength_scaled:.2f}, Floor={svnr_floor}"
     )
-    svnr_delta = 1.0 if mode == "delta" else 0.0
     send_osc_message(osc_port, svnr_path, "if", 0, effective_svnr_bypass)
     send_osc_message(osc_port, svnr_path, "if", 1, svnr_learn)
     send_osc_message(osc_port, svnr_path, "if", 2, svnr_strength_scaled)
     send_osc_message(osc_port, svnr_path, "if", 3, svnr_floor)
-    send_osc_message(osc_port, svnr_path, "if", 4, svnr_delta)
-
-    print(f"Applied Stage 2 (SVNR) settings via OSC path {svnr_path} on port {osc_port} (Delta={svnr_delta})")
-
+    print(f"Applied Stage 2 (SVNR) settings via OSC path {svnr_path} on port {osc_port}")
 
 if __name__ == "__main__":
     main()

@@ -34,7 +34,6 @@ def read_config():
                 if cfg.get("current_mode") not in [
                     "pass-through",
                     "decrackle",
-                    "delta",
                 ]:
                     cfg["current_mode"] = "decrackle"
                 if "restoration_level" not in cfg:
@@ -188,7 +187,7 @@ def set_mode():
     new_mode = data.get("mode", "decrackle")
 
     config = read_config()
-    if new_mode in ["pass-through", "decrackle", "delta"]:
+    if new_mode in ["pass-through", "decrackle"]:
         config["current_mode"] = new_mode
         write_config(config)
 

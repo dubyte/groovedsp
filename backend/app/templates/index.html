@@ -922,28 +922,7 @@
                 </div>
             </div>
 
-            <!-- Delta Switch Card -->
-            <div id="delta-card" class="control-card delta-card">
-                <div class="row-align">
-                    <div class="label-group">
-                        <div class="icon-container">
-                            <!-- Audio Headphones / Isolated noise icon -->
-                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                <path d="M3 18v-6a9 9 0 0 1 18 0v6"/>
-                                <path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/>
-                            </svg>
-                        </div>
-                        <div class="text-group">
-                            <span class="control-title">Difference Mode</span>
-                            <span class="control-desc">Listen to isolated noise and clicks only</span>
-                        </div>
-                    </div>
-                    <label class="switch">
-                        <input type="checkbox" id="delta-toggle" onchange="toggleDeltaState()">
-                        <span class="slider-switch"></span>
-                    </label>
-                </div>
-            </div>
+
 
             <!-- Advanced Options -->
             <div class="advanced-section">
@@ -1073,13 +1052,6 @@
                 </ul>
             </div>
 
-            <div class="modal-section">
-                <div class="modal-section-title">
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/></svg>
-                    Difference Mode
-                </div>
-                <p>Hear <em>only</em> the noise being removed. Useful for tuning — you want to hear clicks and hiss, not music bleeding through. If you hear too much music, lower the Cleaning Strength.</p>
-            </div>
 
             <div class="modal-section">
                 <div class="modal-section-title">
@@ -1176,32 +1148,15 @@
             }
         }
 
-        // Master Switch state handler
+        // Master Bypass state handler
         async function toggleMasterState() {
             const masterToggle = document.getElementById('master-toggle');
-            const deltaToggle = document.getElementById('delta-toggle');
+            let mode;
             
-            let mode = 'pass-through';
-            if (masterToggle.checked) {
-                mode = deltaToggle.checked ? 'delta' : 'decrackle';
-            }
-            
-            await updateMode(mode);
-        }
-
-        // Delta Switch state handler
-        async function toggleDeltaState() {
-            const masterToggle = document.getElementById('master-toggle');
-            const deltaToggle = document.getElementById('delta-toggle');
-            
-            if (deltaToggle.checked && !masterToggle.checked) {
-                // Turn on master automatically if difference mode is enabled
-                masterToggle.checked = true;
-            }
-            
-            let mode = 'pass-through';
-            if (masterToggle.checked) {
-                mode = deltaToggle.checked ? 'delta' : 'decrackle';
+            if (!masterToggle.checked) {
+                mode = 'pass-through';
+            } else {
+                mode = 'decrackle';
             }
             
             await updateMode(mode);
@@ -1219,7 +1174,6 @@
                 if (data.success) {
                     let friendlyName = 'Appliance Bypassed';
                     if (mode === 'decrackle') friendlyName = 'Restoration Active';
-                    if (mode === 'delta') friendlyName = 'Listening to Difference';
                     showToast(friendlyName);
                     syncUIState({ current_mode: mode });
                 } else {
@@ -1378,9 +1332,7 @@
         // Syncs all UI elements with status payload
         function syncUIState(status) {
             const masterToggle = document.getElementById('master-toggle');
-            const deltaToggle = document.getElementById('delta-toggle');
             const masterCard = document.getElementById('master-card');
-            const deltaCard = document.getElementById('delta-card');
             const sliderCard = document.getElementById('slider-card');
             const profileCard = document.getElementById('profile-card');
 
@@ -1389,9 +1341,7 @@
 
                 if (mode === 'pass-through') {
                     masterToggle.checked = false;
-                    deltaToggle.checked = false;
                     masterCard.classList.remove('active');
-                    deltaCard.classList.remove('active');
 
                     // Dim processing cards if bypassed
                     sliderCard.classList.add('disabled-overlay');
@@ -1402,14 +1352,6 @@
 
                     sliderCard.classList.remove('disabled-overlay');
                     profileCard.classList.remove('disabled-overlay');
-
-                    if (mode === 'delta') {
-                        deltaToggle.checked = true;
-                        deltaCard.classList.add('active');
-                    } else {
-                        deltaToggle.checked = false;
-                        deltaCard.classList.remove('active');
-                    }
                 }
             }
 
