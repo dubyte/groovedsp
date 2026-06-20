@@ -833,24 +833,11 @@
                         <span id="profile-desc" class="control-desc">Full processing for noisy records</span>
                     </div>
                 </div>
-                <div class="preset-buttons">
-                <div class="preset-item">
-                    <button class="preset-btn" onclick="setProfile('full_restore')">Full Restore</button>
-                    <span class="preset-desc">Max pop & noise removal</span>
-                </div>
-                <div class="preset-item">
-                    <button class="preset-btn" onclick="setProfile('gentle_clean')">Gentle Clean</button>
-                    <span class="preset-desc">Light transparent cleanup</span>
-                </div>
-                <div class="preset-item">
-                    <button class="preset-btn" onclick="setProfile('click_only')">Clicks Only</button>
-                    <span class="preset-desc">Bypasses surface noise reduction</span>
-                </div>
-                <div class="preset-item">
-                    <button class="preset-btn" onclick="setProfile('noise_only')">Noise Only</button>
-                    <span class="preset-desc">Bypasses click/crackle removal</span>
-                </div>
-            </div>
+                <div class="profile-selector">
+                    <button class="profile-btn" data-profile="full_restore" onclick="setProfile('full_restore')">Full</button>
+                    <button class="profile-btn" data-profile="gentle_clean" onclick="setProfile('gentle_clean')">Gentle</button>
+                    <button class="profile-btn" data-profile="click_only" onclick="setProfile('click_only')">Clicks</button>
+                    <button class="profile-btn" data-profile="noise_only" onclick="setProfile('noise_only')">Noise</button>
                 </div>
             </div>
 
