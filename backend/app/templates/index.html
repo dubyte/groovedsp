@@ -400,6 +400,59 @@
             font-weight: 500;
         }
 
+        /* Advanced Section */
+        .advanced-section {
+            margin-top: 16px;
+            background: rgba(255, 255, 255, 0.02);
+            border: 1px solid rgba(255, 255, 255, 0.04);
+            border-radius: 16px;
+            overflow: hidden;
+        }
+
+        .advanced-toggle {
+            width: 100%;
+            background: transparent;
+            border: none;
+            padding: 14px 18px;
+            color: var(--text-main);
+            font-family: inherit;
+            font-size: 0.9rem;
+            font-weight: 500;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            cursor: pointer;
+            transition: var(--transition-smooth);
+        }
+
+        .advanced-toggle:hover {
+            color: var(--text-bright);
+            background: rgba(255, 255, 255, 0.02);
+        }
+
+        .advanced-toggle .chevron {
+            transition: transform 0.3s cubic-bezier(0.25, 0.8, 0.25, 1);
+        }
+
+        .advanced-toggle.active .chevron {
+            transform: rotate(180deg);
+        }
+
+        .advanced-content {
+            max-height: 0;
+            overflow: hidden;
+            padding: 0 16px;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+            transition: max-height 0.4s cubic-bezier(0.25, 0.8, 0.25, 1), padding 0.4s;
+        }
+
+        .advanced-content.open {
+            max-height: 200px;
+            padding: 0 16px 16px 16px;
+        }
+
         /* Calibration Button Styling */
         .btn-calibrate {
             width: 100%;
@@ -892,17 +945,25 @@
                 </div>
             </div>
 
-            <!-- Calibration Buttons -->
-            <button id="btn-learn" class="btn-calibrate" onclick="triggerLearnNoise()">
-                <div class="spinner"></div>
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v20M17 5v14M22 9v6M7 7v10M2 10v4"/></svg>
-                <span id="btn-learn-text">Learn Surface Noise</span>
-            </button>
-            <button id="btn-calibrate-cart" class="btn-calibrate" onclick="triggerCartridgeCalibration()">
-                <div class="spinner"></div>
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 8v4l3 3"/></svg>
-                <span id="btn-calibrate-cart-text">Auto-Calibrate Input Gain</span>
-            </button>
+            <!-- Advanced Options -->
+            <div class="advanced-section">
+                <button class="advanced-toggle" onclick="toggleAdvanced(this)">
+                    <span>Advanced Calibration</span>
+                    <svg class="chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
+                </button>
+                <div class="advanced-content">
+                    <button id="btn-learn" class="btn-calibrate" onclick="triggerLearnNoise()">
+                        <div class="spinner"></div>
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v20M17 5v14M22 9v6M7 7v10M2 10v4"/></svg>
+                        <span id="btn-learn-text">Learn Surface Noise</span>
+                    </button>
+                    <button id="btn-calibrate-cart" class="btn-calibrate" onclick="triggerCartridgeCalibration()">
+                        <div class="spinner"></div>
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 8v4l3 3"/></svg>
+                        <span id="btn-calibrate-cart-text">Auto-Calibrate Input Gain</span>
+                    </button>
+                </div>
+            </div>
 
         </div>
 
@@ -1071,6 +1132,13 @@
             if (!event || event.target.id === 'help-modal' || event.target.classList.contains('modal-close')) {
                 document.getElementById('help-modal').classList.remove('active');
             }
+        }
+
+        // Advanced Options Toggle
+        function toggleAdvanced(btn) {
+            btn.classList.toggle('active');
+            const content = btn.nextElementSibling;
+            content.classList.toggle('open');
         }
 
         document.addEventListener('keydown', function(e) {
