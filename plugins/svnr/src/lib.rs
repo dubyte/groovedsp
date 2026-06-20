@@ -526,6 +526,7 @@ struct SvnrPlugin {
     align_buf_out: Vec<f32>,
     align_idx: usize,
     delta_total_delay: usize,
+    delta_polarity: f32,
 
     silence_timer: f32,
     signal_timer: f32,
@@ -789,6 +790,7 @@ extern "C" fn instantiate_svnr(
         align_buf_out: vec![0.0; 8192],
         align_idx: 0,
         delta_total_delay: HOP_SIZE, // Default to HOP_SIZE if not aligned yet
+        delta_polarity: 1.0,
         silence_timer: 0.0,
         signal_timer: 0.0,
         settle_timer: 0.0,
@@ -1463,7 +1465,8 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
                 } else {
                     // Compute cross correlation
                     let mut best_d = plugin.delta_total_delay;
-                    let mut max_corr = 0.0;
+                    let mut max_corr_abs = 0.0;
+                    let mut best_corr = 0.0;
                     let out_slice = &plugin.align_buf_out[4096..5120]; // 1024 samples
                     
                     let mut energy = 0.0;
@@ -1475,14 +1478,16 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
                             for j in 0..1024 {
                                 corr += out_slice[j] * plugin.align_buf_raw[4096 + j - d];
                             }
-                            if corr > max_corr {
-                                max_corr = corr;
+                            if corr.abs() > max_corr_abs {
+                                max_corr_abs = corr.abs();
+                                best_corr = corr;
                                 best_d = d;
                             }
                         }
                         plugin.delta_total_delay = best_d;
+                        plugin.delta_polarity = if best_corr < 0.0 { -1.0 } else { 1.0 };
                         plugin.delta_align_state = 2; // Aligned
-                        println!("[SVNR] Delta mode auto-aligned with latency offset: {} samples", best_d);
+                        println!("[SVNR] Delta mode auto-aligned with latency offset: {} samples, polarity: {}", best_d, plugin.delta_polarity);
                     } else {
                         // Not enough energy to align, try again
                         plugin.align_idx = 0;
@@ -1492,8 +1497,8 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
 
             if delta_mode {
                 if plugin.delta_align_state == 2 {
-                    out_l[i] = raw_delayed_l - out_l[i];
-                    out_r[i] = raw_delayed_r - out_r[i];
+                    out_l[i] = raw_delayed_l - (out_l[i] * plugin.delta_polarity);
+                    out_r[i] = raw_delayed_r - (out_r[i] * plugin.delta_polarity);
                 }
             }
 
