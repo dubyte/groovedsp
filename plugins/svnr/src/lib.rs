@@ -424,6 +424,60 @@ struct WriteThreadState {
 }
 
 // ============================================================================
+// Fixed-Capacity Sample Ring Buffer (real-time safe, no allocations)
+// ============================================================================
+struct SampleBuffer {
+    data: Vec<f32>,
+    read: usize,
+    write: usize,
+    count: usize,
+}
+
+impl SampleBuffer {
+    fn new(capacity: usize) -> Self {
+        Self {
+            data: vec![0.0; capacity],
+            read: 0,
+            write: 0,
+            count: 0,
+        }
+    }
+
+    #[inline]
+    fn len(&self) -> usize {
+        self.count
+    }
+
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    #[inline]
+    fn push(&mut self, val: f32) {
+        self.data[self.write] = val;
+        self.write = (self.write + 1) % self.data.len();
+        if self.count < self.data.len() {
+            self.count += 1;
+        } else {
+            // Overwriting oldest sample — advance read pointer
+            self.read = (self.read + 1) % self.data.len();
+        }
+    }
+
+    #[inline]
+    fn pop(&mut self) -> Option<f32> {
+        if self.count == 0 {
+            return None;
+        }
+        let val = self.data[self.read];
+        self.read = (self.read + 1) % self.data.len();
+        self.count -= 1;
+        Some(val)
+    }
+}
+
+// ============================================================================
 // Main LADSPA Plugin Instance State
 // Handles stereo channels, auto-calibration, and background thread logic.
 // ============================================================================
@@ -462,6 +516,12 @@ struct SvnrPlugin {
     fft_inverse: Arc<dyn rustfft::Fft<f32>>,
 
     status_write_counter: usize,
+
+    // Ring buffers to decouple host callback size from HOP_SIZE
+    in_buf_l: SampleBuffer,
+    in_buf_r: SampleBuffer,
+    out_buf_l: SampleBuffer,
+    out_buf_r: SampleBuffer,
 }
 
 static DESCRIPTOR: OnceLock<LADSPA_Descriptor> = OnceLock::new();
@@ -667,6 +727,10 @@ extern "C" fn instantiate_svnr(
         fft_forward,
         fft_inverse,
         status_write_counter: 0,
+        in_buf_l: SampleBuffer::new(FFT_SIZE * 2),
+        in_buf_r: SampleBuffer::new(FFT_SIZE * 2),
+        out_buf_l: SampleBuffer::new(FFT_SIZE * 2),
+        out_buf_r: SampleBuffer::new(FFT_SIZE * 2),
     });
 
     Box::into_raw(plugin) as LADSPA_Handle
@@ -1107,33 +1171,61 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
         println!("[SVNR] Noise learning cancelled.");
     }
 
-    let mut processed = 0;
-    while processed < sample_count {
-        let mut chunk = sample_count - processed;
-        if chunk > HOP_SIZE {
-            chunk = HOP_SIZE;
+    let in_l = unsafe { slice::from_raw_parts(plugin.port_input_l, sample_count) };
+    let in_r = unsafe { slice::from_raw_parts(plugin.port_input_r, sample_count) };
+    let out_l = unsafe { slice::from_raw_parts_mut(plugin.port_output_l, sample_count) };
+    let out_r = unsafe { slice::from_raw_parts_mut(plugin.port_output_r, sample_count) };
+
+    if bypass {
+        for i in 0..sample_count {
+            let val_l = in_l[i];
+            let val_r = in_r[i];
+            out_l[i] = plugin.left.delay_line[plugin.left.delay_ptr];
+            out_r[i] = plugin.right.delay_line[plugin.right.delay_ptr];
+            plugin.left.delay_line[plugin.left.delay_ptr] = val_l;
+            plugin.right.delay_line[plugin.right.delay_ptr] = val_r;
+            plugin.left.delay_ptr =
+                (plugin.left.delay_ptr + 1) % (HOP_SIZE + plugin.lookahead_samples);
+            plugin.right.delay_ptr =
+                (plugin.right.delay_ptr + 1) % (HOP_SIZE + plugin.lookahead_samples);
+
+            plugin.left.lookahead_delay[plugin.left.lookahead_ptr] = val_l;
+            plugin.right.lookahead_delay[plugin.right.lookahead_ptr] = val_r;
+            plugin.left.lookahead_ptr =
+                (plugin.left.lookahead_ptr + 1) % plugin.lookahead_samples;
+            plugin.right.lookahead_ptr =
+                (plugin.right.lookahead_ptr + 1) % plugin.lookahead_samples;
+
+            let _ = plugin.left.tkeo.process(val_l);
+            let _ = plugin.right.tkeo.process(val_r);
+        }
+    } else {
+        // Accumulate raw input into ring buffers
+        for i in 0..sample_count {
+            plugin.in_buf_l.push(in_l[i]);
+            plugin.in_buf_r.push(in_r[i]);
         }
 
-        let in_l = unsafe { slice::from_raw_parts(plugin.port_input_l, sample_count) };
-        let in_r = unsafe { slice::from_raw_parts(plugin.port_input_r, sample_count) };
-        let out_l = unsafe { slice::from_raw_parts_mut(plugin.port_output_l, sample_count) };
-        let out_r = unsafe { slice::from_raw_parts_mut(plugin.port_output_r, sample_count) };
+        // Process only when a full HOP_SIZE block is available
+        while plugin.in_buf_l.len() >= HOP_SIZE && plugin.in_buf_r.len() >= HOP_SIZE {
+            let mut in_block_l = [0.0; HOP_SIZE];
+            let mut in_block_r = [0.0; HOP_SIZE];
+            let mut transient_detected_l = false;
+            let mut transient_detected_r = false;
 
-        if bypass {
-            for i in 0..chunk {
-                let val_l = in_l[processed + i];
-                out_l[processed + i] = plugin.left.delay_line[plugin.left.delay_ptr];
-                plugin.left.delay_line[plugin.left.delay_ptr] = val_l;
+            for i in 0..HOP_SIZE {
+                let val_l = plugin.in_buf_l.pop().unwrap();
+                let val_r = plugin.in_buf_r.pop().unwrap();
 
-                let val_r = in_r[processed + i];
-                out_r[processed + i] = plugin.right.delay_line[plugin.right.delay_ptr];
-                plugin.right.delay_line[plugin.right.delay_ptr] = val_r;
+                if plugin.left.tkeo.process(val_l) {
+                    transient_detected_l = true;
+                }
+                if plugin.right.tkeo.process(val_r) {
+                    transient_detected_r = true;
+                }
 
-                plugin.left.delay_ptr =
-                    (plugin.left.delay_ptr + 1) % (HOP_SIZE + plugin.lookahead_samples);
-                plugin.right.delay_ptr =
-                    (plugin.right.delay_ptr + 1) % (HOP_SIZE + plugin.lookahead_samples);
-
+                let delayed_l = plugin.left.lookahead_delay[plugin.left.lookahead_ptr];
+                let delayed_r = plugin.right.lookahead_delay[plugin.right.lookahead_ptr];
                 plugin.left.lookahead_delay[plugin.left.lookahead_ptr] = val_l;
                 plugin.right.lookahead_delay[plugin.right.lookahead_ptr] = val_r;
                 plugin.left.lookahead_ptr =
@@ -1141,76 +1233,100 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
                 plugin.right.lookahead_ptr =
                     (plugin.right.lookahead_ptr + 1) % plugin.lookahead_samples;
 
-                let _ = plugin.left.tkeo.process(val_l);
-                let _ = plugin.right.tkeo.process(val_r);
-            }
-            processed += chunk;
-            continue;
-        }
-
-        // Active Mode: run TKEO click analyzer and delayed block FFT process
-        let mut in_block_l = [0.0; HOP_SIZE];
-        let mut in_block_r = [0.0; HOP_SIZE];
-        let mut transient_detected_l = false;
-        let mut transient_detected_r = false;
-
-        for i in 0..chunk {
-            let val_l = in_l[processed + i];
-            let val_r = in_r[processed + i];
-
-            if plugin.left.tkeo.process(val_l) {
-                transient_detected_l = true;
-            }
-            if plugin.right.tkeo.process(val_r) {
-                transient_detected_r = true;
+                in_block_l[i] = delayed_l;
+                in_block_r[i] = delayed_r;
             }
 
-            let delayed_l = plugin.left.lookahead_delay[plugin.left.lookahead_ptr];
-            let delayed_r = plugin.right.lookahead_delay[plugin.right.lookahead_ptr];
+            if transient_detected_l {
+                plugin.left.transient_hold = 4;
+            }
+            if transient_detected_r {
+                plugin.right.transient_hold = 4;
+            }
 
-            plugin.left.lookahead_delay[plugin.left.lookahead_ptr] = val_l;
-            plugin.right.lookahead_delay[plugin.right.lookahead_ptr] = val_r;
-            plugin.left.lookahead_ptr = (plugin.left.lookahead_ptr + 1) % plugin.lookahead_samples;
-            plugin.right.lookahead_ptr =
-                (plugin.right.lookahead_ptr + 1) % plugin.lookahead_samples;
+            let mut out_block_l = [0.0; HOP_SIZE];
+            let mut out_block_r = [0.0; HOP_SIZE];
 
-            in_block_l[i] = delayed_l;
-            in_block_r[i] = delayed_r;
+            let fft_forward = Arc::clone(&plugin.fft_forward);
+            let fft_inverse = Arc::clone(&plugin.fft_inverse);
+            process_stereo(
+                plugin,
+                &fft_forward,
+                &fft_inverse,
+                &in_block_l,
+                &in_block_r,
+                &mut out_block_l,
+                &mut out_block_r,
+                strength,
+                floor_val,
+            );
+
+            for i in 0..HOP_SIZE {
+                plugin.out_buf_l.push(out_block_l[i]);
+                plugin.out_buf_r.push(out_block_r[i]);
+            }
+
+            if plugin.is_learning {
+                plugin.learn_frame_count += 1;
+                if plugin.learn_frame_count >= plugin.learn_frames {
+                    // Average out the accumulated spectra
+                    for bin in 0..BINS {
+                        plugin.left.noise_profile[bin] =
+                            plugin.learn_accum_l[bin] / (plugin.learn_frames as f32);
+                        plugin.right.noise_profile[bin] =
+                            plugin.learn_accum_r[bin] / (plugin.learn_frames as f32);
+                    }
+                    plugin.left.profile_loaded = true;
+                    plugin.right.profile_loaded = true;
+                    plugin.is_learning = false;
+
+                    // Re-seed MCRA from baseline
+                    plugin
+                        .left
+                        .mcra
+                        .seed_from_profile(&plugin.left.noise_profile);
+                    plugin
+                        .right
+                        .mcra
+                        .seed_from_profile(&plugin.right.noise_profile);
+
+                    unsafe {
+                        *plugin.port_learn = 0.0;
+                    }
+
+                    // Push noise profile buffer asynchronously to disk writer thread
+                    {
+                        let (lock, cvar) = &*plugin.write_state;
+                        let mut state = lock.lock().unwrap();
+                        state.write_buffer[0..BINS].copy_from_slice(&plugin.left.noise_profile);
+                        state.write_buffer[BINS..BINS * 2]
+                            .copy_from_slice(&plugin.right.noise_profile);
+                        state.write_pending = true;
+                        cvar.notify_one();
+                    }
+
+                    println!("[SVNR] Fingerprint learning completed. Saved to disk.");
+                }
+            }
         }
 
-        if transient_detected_l {
-            plugin.left.transient_hold = 4;
+        // Emit as many processed samples as the host requested
+        let out_count = sample_count
+            .min(plugin.out_buf_l.len())
+            .min(plugin.out_buf_r.len());
+        for i in 0..out_count {
+            out_l[i] = plugin.out_buf_l.pop().unwrap();
+            out_r[i] = plugin.out_buf_r.pop().unwrap();
         }
-        if transient_detected_r {
-            plugin.right.transient_hold = 4;
-        }
-
-        let mut out_block_l = [0.0; HOP_SIZE];
-        let mut out_block_r = [0.0; HOP_SIZE];
-
-        let fft_forward = Arc::clone(&plugin.fft_forward);
-        let fft_inverse = Arc::clone(&plugin.fft_inverse);
-        process_stereo(
-            plugin,
-            &fft_forward,
-            &fft_inverse,
-            &in_block_l,
-            &in_block_r,
-            &mut out_block_l,
-            &mut out_block_r,
-            strength,
-            floor_val,
-        );
-
-        for i in 0..chunk {
-            out_l[processed + i] = out_block_l[i];
-            out_r[processed + i] = out_block_r[i];
+        for i in out_count..sample_count {
+            out_l[i] = 0.0;
+            out_r[i] = 0.0;
         }
 
-        // Fill bypass delay buffer with incoming dry signals
-        for i in 0..chunk {
-            let val_l = in_l[processed + i];
-            let val_r = in_r[processed + i];
+        // Keep bypass delay line fed with dry signal for seamless mode switches
+        for i in 0..sample_count {
+            let val_l = in_l[i];
+            let val_r = in_r[i];
             plugin.left.delay_line[plugin.left.delay_ptr] = val_l;
             plugin.right.delay_line[plugin.right.delay_ptr] = val_r;
             plugin.left.delay_ptr =
@@ -1218,50 +1334,6 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
             plugin.right.delay_ptr =
                 (plugin.right.delay_ptr + 1) % (HOP_SIZE + plugin.lookahead_samples);
         }
-
-        if plugin.is_learning {
-            plugin.learn_frame_count += 1;
-            if plugin.learn_frame_count >= plugin.learn_frames {
-                // Average out the accumulated spectra
-                for bin in 0..BINS {
-                    plugin.left.noise_profile[bin] =
-                        plugin.learn_accum_l[bin] / (plugin.learn_frames as f32);
-                    plugin.right.noise_profile[bin] =
-                        plugin.learn_accum_r[bin] / (plugin.learn_frames as f32);
-                }
-                plugin.left.profile_loaded = true;
-                plugin.right.profile_loaded = true;
-                plugin.is_learning = false;
-
-                // Re-seed MCRA from baseline
-                plugin
-                    .left
-                    .mcra
-                    .seed_from_profile(&plugin.left.noise_profile);
-                plugin
-                    .right
-                    .mcra
-                    .seed_from_profile(&plugin.right.noise_profile);
-
-                unsafe {
-                    *plugin.port_learn = 0.0;
-                }
-
-                // Push noise profile buffer asynchronously to disk writer thread
-                {
-                    let (lock, cvar) = &*plugin.write_state;
-                    let mut state = lock.lock().unwrap();
-                    state.write_buffer[0..BINS].copy_from_slice(&plugin.left.noise_profile);
-                    state.write_buffer[BINS..BINS * 2].copy_from_slice(&plugin.right.noise_profile);
-                    state.write_pending = true;
-                    cvar.notify_one();
-                }
-
-                println!("[SVNR] Fingerprint learning completed. Saved to disk.");
-            }
-        }
-
-        processed += chunk;
     }
 
     // Write real-time status details to JSON every ~1s
