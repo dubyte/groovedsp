@@ -67,6 +67,7 @@ After=network.target
 [Service]
 Type=simple
 User=groovedsp
+Environment="HOME=/var/lib/groovedsp"
 WorkingDirectory=/opt/groovedsp
 ExecStart=/opt/groovedsp/venv/bin/python3 /opt/groovedsp/backend/run_web.py
 Restart=always
