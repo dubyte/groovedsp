@@ -66,7 +66,7 @@ Agents must **not** assume these exist in the workspace:
 | `backend/run_web.py` | Flask entry point; imports `app` from `backend/app/__init__.py` |
 | `backend/app/routes.py` | HTTP routes: `/set_mode`, `/set_restoration_level`, `/learn_noise`, `/reset_defaults`, `/restart`, `/status` |
 
-**Processing modes:** `decrackle` (full chain), `delta` (noise-only output), `pass-through` (ADC→DAC bypass).
+**Processing modes:** `decrackle` (full chain), `pass-through` (ADC→DAC bypass).
 
 **Signal chain:** `system:capture` → DeCrackle → DeBess → SVNR → `system:playback`
 

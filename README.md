@@ -183,14 +183,10 @@ Once the services are active, navigate to `http://<raspberry-pi-ip>:5000` (or `h
 - **ON**: Full active processing chain (DeCrackle $\rightarrow$ DeBess $\rightarrow$ SVNR $\rightarrow$ Analog Output).
 - **OFF**: Direct bypass routing connecting capture ADC directly to playback DAC.
 
-### Restoration Modes
-1. **Restore (Normal)**: Complete pops, sibilance, and surface noise removal.
-2. **Delta (Difference)**: Routes *only the removed noise components* to the speakers. Extremely useful for tuning the sensitivity threshold—if you hear musical content bleeding through, slide the Restoration Strength down.
-
-### Calibration (Profiling)
-Groove DSP measures the physical noise profile of your record's lead-in groove to build a subtraction blueprint:
-- **Auto-calibration (Recommended)**: Lift the tonearm. Silence for 10s arms the system. Drop the needle on the lead-in groove. The system waits 0.6s for the drop thump to settle, then measures surface noise for 3s to seed the tracker.
-- **Manual**: Click **Calibrate Noise Profile** on the UI while the needle is on the lead-in groove.
+### Advanced Tuning
+Groove DSP includes specialized tools to perfectly match the algorithm to your turntable hardware and specific vinyl records:
+- **Auto-Calibrate Input Gain**: Play the loudest part of a record and click this button. The system will measure your cartridge's peak output and automatically align the DeCrackle threshold limits to ensure transients are never damaged.
+- **Learn Surface Noise**: Drop the needle on a silent lead-in groove and click this button. The SVNR engine will capture a 5-second frequency fingerprint of the noise floor and surgically subtract it from the music.
 
 ---
 
