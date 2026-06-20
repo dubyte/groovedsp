@@ -19,6 +19,9 @@ def ensure_config_dir():
     os.makedirs(config_dir, exist_ok=True)
 
 
+VALID_PROFILES = ["full_restore", "gentle_clean", "click_only", "noise_only"]
+
+
 def read_config():
     """Read the current configuration from XDG location."""
     ensure_config_dir()
@@ -36,11 +39,18 @@ def read_config():
                     cfg["current_mode"] = "decrackle"
                 if "restoration_level" not in cfg:
                     cfg["restoration_level"] = 50.0
+                if cfg.get("restoration_profile") not in VALID_PROFILES:
+                    cfg["restoration_profile"] = "full_restore"
                 return cfg
     except Exception as e:
         print(f"Error reading config.json: {e}")
 
-    return {"current_mode": "decrackle", "restoration_level": 50.0, "svnr_learn": 0.0}
+    return {
+        "current_mode": "decrackle",
+        "restoration_level": 50.0,
+        "restoration_profile": "full_restore",
+        "svnr_learn": 0.0,
+    }
 
 
 def write_config(config):
@@ -162,6 +172,7 @@ def index():
         "uptime": get_uptime(),
         "current_mode": config.get("current_mode", "decrackle"),
         "restoration_level": config.get("restoration_level", 50.0),
+        "restoration_profile": config.get("restoration_profile", "full_restore"),
         "svnr_learn": config.get("svnr_learn", 0.0),
         "cii": live["cii"],
         "mcra_active": live["mcra_active"],
@@ -224,6 +235,40 @@ def set_restoration_level():
     )
 
 
+@app.route("/set_profile", methods=["POST"])
+def set_profile():
+    """Apply a new restoration profile preset."""
+    data = request.get_json()
+    profile = data.get("profile", "full_restore")
+
+    if profile not in VALID_PROFILES:
+        return jsonify(
+            {
+                "success": False,
+                "message": f"Invalid profile: {profile}. Valid: {', '.join(VALID_PROFILES)}",
+            }
+        ), 400
+
+    config = read_config()
+    config["restoration_profile"] = profile
+    write_config(config)
+
+    success = run_apply_settings()
+    profile_labels = {
+        "full_restore": "Full Restore",
+        "gentle_clean": "Gentle Clean",
+        "click_only": "Clicks Only",
+        "noise_only": "Noise Only",
+    }
+    return jsonify(
+        {
+            "success": success,
+            "profile": profile,
+            "message": f"Profile set to {profile_labels[profile]}" if success else "Failed to apply profile",
+        }
+    )
+
+
 @app.route("/learn_noise", methods=["POST"])
 def learn_noise():
     """Instruct the SVNR plugin to begin noise profiling."""
@@ -240,6 +285,7 @@ def reset_defaults():
     DEFAULT_CONFIG = {
         "current_mode": "decrackle",
         "restoration_level": 50.0,
+        "restoration_profile": "full_restore",
         "svnr_learn": 0.0,
     }
     write_config(DEFAULT_CONFIG)
@@ -278,6 +324,7 @@ def status():
             "uptime": get_uptime(),
             "current_mode": config.get("current_mode", "decrackle"),
             "restoration_level": config.get("restoration_level", 50.0),
+            "restoration_profile": config.get("restoration_profile", "full_restore"),
             "svnr_learn": config.get("svnr_learn", 0.0),
             "cii": live["cii"],
             "mcra_active": live["mcra_active"],

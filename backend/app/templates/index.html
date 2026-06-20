@@ -243,6 +243,40 @@
             line-height: 1.3;
         }
 
+        /* Profile Segmented Control */
+        .profile-selector {
+            display: flex;
+            gap: 4px;
+            background: rgba(255, 255, 255, 0.03);
+            border: 1px solid rgba(255, 255, 255, 0.05);
+            border-radius: 12px;
+            padding: 4px;
+            margin-top: 14px;
+        }
+        .profile-btn {
+            flex: 1;
+            background: transparent;
+            border: none;
+            border-radius: 8px;
+            padding: 8px 4px;
+            color: var(--text-muted);
+            font-family: inherit;
+            font-size: 0.75rem;
+            font-weight: 600;
+            cursor: pointer;
+            transition: var(--transition-smooth);
+            text-align: center;
+            white-space: nowrap;
+        }
+        .profile-btn:hover {
+            color: var(--text-bright);
+        }
+        .profile-btn.active {
+            background: rgba(255, 255, 255, 0.08);
+            color: var(--text-bright);
+            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
+        }
+
         /* Apple Switch (iOS Style Toggle) */
         .switch {
             position: relative;
@@ -787,6 +821,26 @@
                 </div>
             </div>
 
+            <div id="profile-card" class="control-card">
+                <div class="label-group" style="margin-bottom: 10px;">
+                    <div class="icon-container">
+                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/>
+                        </svg>
+                    </div>
+                    <div class="text-group">
+                        <span class="control-title">Restoration Profile</span>
+                        <span id="profile-desc" class="control-desc">Full processing for noisy records</span>
+                    </div>
+                </div>
+                <div class="profile-selector">
+                    <button class="profile-btn" data-profile="full_restore" onclick="setProfile('full_restore')">Full</button>
+                    <button class="profile-btn" data-profile="gentle_clean" onclick="setProfile('gentle_clean')">Gentle</button>
+                    <button class="profile-btn" data-profile="click_only" onclick="setProfile('click_only')">Clicks</button>
+                    <button class="profile-btn" data-profile="noise_only" onclick="setProfile('noise_only')">Noise</button>
+                </div>
+            </div>
+
             <!-- Restoration Level Slider Card -->
             <div id="slider-card" class="control-card">
                 <div class="slider-header">
@@ -800,7 +854,7 @@
                         </div>
                         <div class="text-group">
                             <span class="control-title">Cleaning Strength</span>
-                            <span class="control-desc">Suppresses clicks, crackles, & sibilance</span>
+                            <span id="slider-desc" class="control-desc">Suppresses clicks, crackles, & sibilance</span>
                         </div>
                     </div>
                     <span id="slider-value" class="slider-value">50%</span>
@@ -1074,6 +1128,27 @@
             }
         }
 
+        // Send profile change request to API
+        async function setProfile(profile) {
+            try {
+                const response = await fetch('/set_profile', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ profile: profile })
+                });
+                const data = await response.json();
+                if (data.success) {
+                    showToast(data.message);
+                    syncUIState({ restoration_profile: profile });
+                } else {
+                    showToast('Failed to change profile', 'error');
+                }
+            } catch (err) {
+                console.error(err);
+                showToast('Network error updating profile', 'error');
+            }
+        }
+
         // Trigger noise profiling (learn mode)
         async function triggerCalibration() {
             const btn = document.getElementById('btn-calibrate');
@@ -1180,6 +1255,13 @@
             }, 3000);
         }
 
+        const PROFILE_LABELS = {
+            full_restore: { title: 'Full processing for noisy records', slider: 'Suppresses clicks, crackles, & sibilance' },
+            gentle_clean: { title: 'Subtle touch-up for clean records', slider: 'Light suppression preserving transients' },
+            click_only: { title: 'Impulse removal only', slider: 'Removes pops and ticks, leaves surface noise' },
+            noise_only: { title: 'Surface noise reduction only', slider: 'Reduces hiss and crackle, preserves transients' },
+        };
+
         // Syncs all UI elements with status payload
         function syncUIState(status) {
             const masterToggle = document.getElementById('master-toggle');
@@ -1187,24 +1269,27 @@
             const masterCard = document.getElementById('master-card');
             const deltaCard = document.getElementById('delta-card');
             const sliderCard = document.getElementById('slider-card');
-            
+            const profileCard = document.getElementById('profile-card');
+
             if (status.current_mode !== undefined) {
                 const mode = status.current_mode;
-                
+
                 if (mode === 'pass-through') {
                     masterToggle.checked = false;
                     deltaToggle.checked = false;
                     masterCard.classList.remove('active');
                     deltaCard.classList.remove('active');
-                    
+
                     // Dim processing cards if bypassed
                     sliderCard.classList.add('disabled-overlay');
+                    profileCard.classList.add('disabled-overlay');
                 } else {
                     masterToggle.checked = true;
                     masterCard.classList.add('active');
-                    
+
                     sliderCard.classList.remove('disabled-overlay');
-                    
+                    profileCard.classList.remove('disabled-overlay');
+
                     if (mode === 'delta') {
                         deltaToggle.checked = true;
                         deltaCard.classList.add('active');
@@ -1214,7 +1299,17 @@
                     }
                 }
             }
-            
+
+            if (status.restoration_profile !== undefined) {
+                const profile = status.restoration_profile;
+                document.querySelectorAll('.profile-btn').forEach(btn => {
+                    btn.classList.toggle('active', btn.dataset.profile === profile);
+                });
+                const labels = PROFILE_LABELS[profile] || PROFILE_LABELS.full_restore;
+                document.getElementById('profile-desc').textContent = labels.title;
+                document.getElementById('slider-desc').textContent = labels.slider;
+            }
+
             if (status.restoration_level !== undefined && !sliderDragging) {
                 const val = Math.round(status.restoration_level);
                 document.getElementById('strength-slider').value = val;

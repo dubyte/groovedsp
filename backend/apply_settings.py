@@ -52,6 +52,41 @@ HOME_DIR = os.path.expanduser("~")
 CONFIG_PATH = os.path.join(HOME_DIR, ".config/groovedsp/config.json")
 OSC_INFO_PATH = os.path.join(HOME_DIR, ".config/groovedsp/osc_info.json")
 
+PROFILE_MAPS = {
+    "full_restore": {
+        "decrackle_threshold_mul": 1.0,
+        "decrackle_drywet": 1.0,
+        "debess_intense_mul": 0.4,
+        "debess_sense_mul": 0.5,
+        "svnr_strength_mul": 1.0,
+        "svnr_bypass": 0.0,
+    },
+    "gentle_clean": {
+        "decrackle_threshold_mul": 0.6,
+        "decrackle_drywet": 1.0,
+        "debess_intense_mul": 0.15,
+        "debess_sense_mul": 0.2,
+        "svnr_strength_mul": 0.6,
+        "svnr_bypass": 0.0,
+    },
+    "click_only": {
+        "decrackle_threshold_mul": 1.0,
+        "decrackle_drywet": 1.0,
+        "debess_intense_mul": 0.0,
+        "debess_sense_mul": 0.0,
+        "svnr_strength_mul": 0.0,
+        "svnr_bypass": 1.0,
+    },
+    "noise_only": {
+        "decrackle_threshold_mul": 0.0,
+        "decrackle_drywet": 0.0,
+        "debess_intense_mul": 0.0,
+        "debess_sense_mul": 0.0,
+        "svnr_strength_mul": 1.0,
+        "svnr_bypass": 0.0,
+    },
+}
+
 
 def read_config():
     try:
@@ -239,6 +274,12 @@ def main():
     # Read SVNR learn state
     svnr_learn = float(config.get("svnr_learn", 0.0))
 
+    profile_id = config.get("restoration_profile", "full_restore")
+    if profile_id not in PROFILE_MAPS:
+        profile_id = "full_restore"
+    pmap = PROFILE_MAPS[profile_id]
+    print(f"Using restoration profile: {profile_id}")
+
     # 1. Apply JACK connections
     apply_jack_routing(mode)
 
@@ -264,14 +305,18 @@ def main():
     vst2_path = f"/{osc_client}/2/set_parameter_value"
 
     # 5. Map restoration_level to DeCrackle (Index 0)
-    decrackle_threshold = 1.0 - level_pct * 0.7
+    decrackle_threshold = 1.0 - level_pct * 0.7 * pmap["decrackle_threshold_mul"]
     send_plugin_param(osc_port, vst0_path, "DeCrackle.so", "filter", 0.4)
     send_plugin_param(osc_port, vst0_path, "DeCrackle.so", "window", 0.5)
     send_plugin_param(osc_port, vst0_path, "DeCrackle.so", "threshold", decrackle_threshold)
     send_plugin_param(osc_port, vst0_path, "DeCrackle.so", "surface", 0.25)
 
-    # In delta mode, dry/wet is 0.0 (delta) for both VSTs. Otherwise 1.0 (wet).
-    dry_wet_val = 0.0 if mode == "delta" else 1.0
+    if mode == "delta":
+        dry_wet_val = 0.0
+    elif mode == "pass-through":
+        dry_wet_val = 0.0
+    else:
+        dry_wet_val = pmap["decrackle_drywet"]
     send_plugin_param(osc_port, vst0_path, "DeCrackle.so", "dry_wet", dry_wet_val)
     print(f"Applied DeCrackle parameters: threshold={decrackle_threshold:.2f}, dry_wet={dry_wet_val}")
 
@@ -281,8 +326,8 @@ def main():
         debess_intensity = 0.0
         debess_sense = 0.0
     else:
-        debess_intensity = level_pct * 0.4
-        debess_sense = level_pct * 0.5
+        debess_intensity = level_pct * pmap["debess_intense_mul"]
+        debess_sense = level_pct * pmap["debess_sense_mul"]
 
     send_plugin_param(osc_port, vst2_path, "DeBess.so", "intense", debess_intensity)
     send_plugin_param(osc_port, vst2_path, "DeBess.so", "sharp", 0.5)
@@ -296,10 +341,9 @@ def main():
     if svnr_learn > 0.0:
         effective_svnr_bypass = 0.0
     else:
-        effective_svnr_bypass = 1.0 if (mode == "pass-through" or mode == "delta") else 0.0
+        effective_svnr_bypass = 1.0 if (mode == "pass-through" or mode == "delta") else pmap["svnr_bypass"]
 
-    # SVNR strength mapped 0-8
-    svnr_strength_scaled = level_pct * 8.0
+    svnr_strength_scaled = level_pct * 8.0 * pmap["svnr_strength_mul"]
     svnr_floor = 0.02
 
     print(
