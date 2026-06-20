@@ -451,7 +451,6 @@ impl SampleBuffer {
         self.count
     }
 
-
     #[inline]
     fn push(&mut self, val: f32) {
         self.data[self.write] = val;
