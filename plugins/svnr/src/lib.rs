@@ -15,10 +15,10 @@ use std::ffi::{c_char, c_void};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::slice;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
-use std::sync::atomic::{AtomicU32, AtomicBool, Ordering};
-use std::time::{Duration, Instant};
 use std::thread;
+use std::time::{Duration, Instant};
 
 // ============================================================================
 // Constants and LADSPA Port Indices
@@ -31,6 +31,9 @@ const SVNR_BYPASS: usize = 4;
 const SVNR_LEARN: usize = 5;
 const SVNR_STRENGTH: usize = 6;
 const SVNR_FLOOR: usize = 7;
+const SVNR_DELTA: usize = 8;
+const SVNR_RAW_L: usize = 9;
+const SVNR_RAW_R: usize = 10;
 
 const FFT_SIZE: usize = 1024;
 const HOP_SIZE: usize = 512;
@@ -391,6 +394,7 @@ struct ChannelState {
     mcra: McraState,
     fft_in: Vec<Complex32>,
     mag: Vec<f32>,
+    raw_delay: Vec<f32>,
 }
 
 impl ChannelState {
@@ -414,6 +418,7 @@ impl ChannelState {
             mcra: McraState::new(),
             fft_in: vec![Complex32::new(0.0, 0.0); FFT_SIZE],
             mag: vec![0.0; BINS],
+            raw_delay: vec![0.0; HOP_SIZE + lookahead_samples],
         }
     }
 }
@@ -493,6 +498,9 @@ struct SvnrPlugin {
     port_learn: *mut f32,
     port_strength: *const f32,
     port_floor: *const f32,
+    port_delta: *const f32,
+    port_raw_l: *const f32,
+    port_raw_r: *const f32,
 
     window: Vec<f32>,
     learn_accum_l: Vec<f32>,
@@ -500,7 +508,13 @@ struct SvnrPlugin {
     learn_frame_count: usize,
     is_learning: bool,
 
-    write_state: Arc<(Mutex<WriteThreadState>, Condvar, AtomicU32, AtomicBool, AtomicBool)>,
+    write_state: Arc<(
+        Mutex<WriteThreadState>,
+        Condvar,
+        AtomicU32,
+        AtomicBool,
+        AtomicBool,
+    )>,
     write_thread_handle: Option<thread::JoinHandle<()>>,
 
     auto_ready: bool,
@@ -522,7 +536,7 @@ struct SvnrPlugin {
 
 static DESCRIPTOR: OnceLock<LADSPA_Descriptor> = OnceLock::new();
 
-static PORT_DESCRIPTORS: [LADSPA_PortDescriptor; 8] = [
+static PORT_DESCRIPTORS: [LADSPA_PortDescriptor; 11] = [
     LADSPA_PORT_INPUT | LADSPA_PORT_AUDIO,   // L_IN
     LADSPA_PORT_INPUT | LADSPA_PORT_AUDIO,   // R_IN
     LADSPA_PORT_OUTPUT | LADSPA_PORT_AUDIO,  // L_OUT
@@ -531,9 +545,12 @@ static PORT_DESCRIPTORS: [LADSPA_PortDescriptor; 8] = [
     LADSPA_PORT_INPUT | LADSPA_PORT_OUTPUT | LADSPA_PORT_CONTROL, // LEARN
     LADSPA_PORT_INPUT | LADSPA_PORT_CONTROL, // STRENGTH
     LADSPA_PORT_INPUT | LADSPA_PORT_CONTROL, // FLOOR
+    LADSPA_PORT_INPUT | LADSPA_PORT_CONTROL, // DELTA
+    LADSPA_PORT_INPUT | LADSPA_PORT_AUDIO,   // RAW L_IN
+    LADSPA_PORT_INPUT | LADSPA_PORT_AUDIO,   // RAW R_IN
 ];
 
-struct PortNamesWrapper([*const c_char; 8]);
+struct PortNamesWrapper([*const c_char; 11]);
 unsafe impl Sync for PortNamesWrapper {}
 
 static PORT_NAMES: PortNamesWrapper = PortNamesWrapper([
@@ -542,12 +559,15 @@ static PORT_NAMES: PortNamesWrapper = PortNamesWrapper([
     b"Output Left\0".as_ptr() as *const c_char,
     b"Output Right\0".as_ptr() as *const c_char,
     b"Bypass\0".as_ptr() as *const c_char,
-    b"Learn\0".as_ptr() as *const c_char,
+    b"Learn Noise\0".as_ptr() as *const c_char,
     b"Strength\0".as_ptr() as *const c_char,
     b"Floor\0".as_ptr() as *const c_char,
+    b"Delta Mode\0".as_ptr() as *const c_char,
+    b"Raw Input Left\0".as_ptr() as *const c_char,
+    b"Raw Input Right\0".as_ptr() as *const c_char,
 ]);
 
-static PORT_RANGE_HINTS: [LADSPA_PortRangeHint; 8] = [
+static PORT_RANGE_HINTS: [LADSPA_PortRangeHint; 11] = [
     LADSPA_PortRangeHint {
         hint_descriptor: 0,
         lower_bound: 0.0,
@@ -571,12 +591,12 @@ static PORT_RANGE_HINTS: [LADSPA_PortRangeHint; 8] = [
     LADSPA_PortRangeHint {
         hint_descriptor: LADSPA_HINT_TOGGLED | LADSPA_HINT_DEFAULT_0,
         lower_bound: 0.0,
-        upper_bound: 0.0,
+        upper_bound: 1.0,
     },
     LADSPA_PortRangeHint {
         hint_descriptor: LADSPA_HINT_TOGGLED | LADSPA_HINT_DEFAULT_0,
         lower_bound: 0.0,
-        upper_bound: 0.0,
+        upper_bound: 1.0,
     },
     LADSPA_PortRangeHint {
         hint_descriptor: LADSPA_HINT_BOUNDED_BELOW
@@ -591,6 +611,21 @@ static PORT_RANGE_HINTS: [LADSPA_PortRangeHint; 8] = [
             | LADSPA_HINT_DEFAULT_LOW,
         lower_bound: 0.001,
         upper_bound: 0.50,
+    },
+    LADSPA_PortRangeHint {
+        hint_descriptor: LADSPA_HINT_TOGGLED | LADSPA_HINT_DEFAULT_0,
+        lower_bound: 0.0,
+        upper_bound: 1.0,
+    },
+    LADSPA_PortRangeHint {
+        hint_descriptor: 0,
+        lower_bound: 0.0,
+        upper_bound: 0.0,
+    },
+    LADSPA_PortRangeHint {
+        hint_descriptor: 0,
+        lower_bound: 0.0,
+        upper_bound: 0.0,
     },
 ];
 
@@ -696,7 +731,7 @@ extern "C" fn instantiate_svnr(
                 let cii = atomic_cii.load(Ordering::Relaxed);
                 let mcra_active = atomic_mcra.load(Ordering::Relaxed);
                 let is_learning = atomic_learning.load(Ordering::Relaxed);
-                
+
                 let json = format!(
                     "{{\"cii\":{},\"mcra_active\":{},\"is_learning\":{}}}\n",
                     cii, mcra_active, is_learning
@@ -729,6 +764,9 @@ extern "C" fn instantiate_svnr(
         port_learn: std::ptr::null_mut(),
         port_strength: std::ptr::null(),
         port_floor: std::ptr::null(),
+        port_delta: std::ptr::null(),
+        port_raw_l: std::ptr::null(),
+        port_raw_r: std::ptr::null(),
         window,
         learn_accum_l: vec![0.0; BINS],
         learn_accum_r: vec![0.0; BINS],
@@ -767,6 +805,9 @@ extern "C" fn connect_port_svnr(
         SVNR_LEARN => plugin.port_learn = data_location,
         SVNR_STRENGTH => plugin.port_strength = data_location as *const f32,
         SVNR_FLOOR => plugin.port_floor = data_location as *const f32,
+        SVNR_DELTA => plugin.port_delta = data_location as *const f32,
+        SVNR_RAW_L => plugin.port_raw_l = data_location as *const f32,
+        SVNR_RAW_R => plugin.port_raw_r = data_location as *const f32,
         _ => {}
     }
 }
@@ -1189,17 +1230,52 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
 
     let in_l = unsafe { slice::from_raw_parts(plugin.port_input_l, sample_count) };
     let in_r = unsafe { slice::from_raw_parts(plugin.port_input_r, sample_count) };
+
+    // Fallback safely if raw ports aren't connected yet (Carla might not have wired them up)
+    let raw_l = if plugin.port_raw_l.is_null() {
+        in_l
+    } else {
+        unsafe { slice::from_raw_parts(plugin.port_raw_l, sample_count) }
+    };
+    let raw_r = if plugin.port_raw_r.is_null() {
+        in_r
+    } else {
+        unsafe { slice::from_raw_parts(plugin.port_raw_r, sample_count) }
+    };
+
     let out_l = unsafe { slice::from_raw_parts_mut(plugin.port_output_l, sample_count) };
     let out_r = unsafe { slice::from_raw_parts_mut(plugin.port_output_r, sample_count) };
+
+    let delta_mode = unsafe {
+        if plugin.port_delta.is_null() {
+            false
+        } else {
+            *plugin.port_delta >= 0.5
+        }
+    };
 
     if bypass {
         for i in 0..sample_count {
             let val_l = in_l[i];
             let val_r = in_r[i];
+
+            let raw_delayed_l = plugin.left.raw_delay[plugin.left.delay_ptr];
+            let raw_delayed_r = plugin.right.raw_delay[plugin.right.delay_ptr];
+
             out_l[i] = plugin.left.delay_line[plugin.left.delay_ptr];
             out_r[i] = plugin.right.delay_line[plugin.right.delay_ptr];
+
             plugin.left.delay_line[plugin.left.delay_ptr] = val_l;
             plugin.right.delay_line[plugin.right.delay_ptr] = val_r;
+
+            plugin.left.raw_delay[plugin.left.delay_ptr] = raw_l[i];
+            plugin.right.raw_delay[plugin.right.delay_ptr] = raw_r[i];
+
+            if delta_mode {
+                out_l[i] = raw_delayed_l - out_l[i];
+                out_r[i] = raw_delayed_r - out_r[i];
+            }
+
             plugin.left.delay_ptr =
                 (plugin.left.delay_ptr + 1) % (HOP_SIZE + plugin.lookahead_samples);
             plugin.right.delay_ptr =
@@ -1342,8 +1418,22 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
         for i in 0..sample_count {
             let val_l = in_l[i];
             let val_r = in_r[i];
+
+            // Pop the oldest raw sample from the delay line
+            let raw_delayed_l = plugin.left.raw_delay[plugin.left.delay_ptr];
+            let raw_delayed_r = plugin.right.raw_delay[plugin.right.delay_ptr];
+
             plugin.left.delay_line[plugin.left.delay_ptr] = val_l;
             plugin.right.delay_line[plugin.right.delay_ptr] = val_r;
+
+            plugin.left.raw_delay[plugin.left.delay_ptr] = raw_l[i];
+            plugin.right.raw_delay[plugin.right.delay_ptr] = raw_r[i];
+
+            if delta_mode {
+                out_l[i] = raw_delayed_l - out_l[i];
+                out_r[i] = raw_delayed_r - out_r[i];
+            }
+
             plugin.left.delay_ptr =
                 (plugin.left.delay_ptr + 1) % (HOP_SIZE + plugin.lookahead_samples);
             plugin.right.delay_ptr =
