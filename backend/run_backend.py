@@ -42,6 +42,12 @@ signal.signal(signal.SIGTERM, signal_handler)
 def main():
     global shutdown_requested
     print("Starting Carla Standalone C++ Backend (via ctypes)...")
+    
+    try:
+        if os.path.exists("/tmp/groovedsp_last_mode"):
+            os.remove("/tmp/groovedsp_last_mode")
+    except Exception as e:
+        print(f"Warning: could not remove last_mode file: {e}")
 
     # Initialize standalone host
     host = CarlaHostDLL("/usr/local/lib/carla/libcarla_standalone2.so", False)

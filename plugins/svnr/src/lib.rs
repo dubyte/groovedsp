@@ -1488,7 +1488,7 @@ pub extern "C" fn ladspa_descriptor(index: libc::c_ulong) -> *const LADSPA_Descr
         name: b"Surface Vinyl Noise Reduction (SVNR)\0".as_ptr() as *const c_char,
         maker: b"Groove DSP Team\0".as_ptr() as *const c_char,
         copyright: b"Copyright (c) 2026, GPLv3\0".as_ptr() as *const c_char,
-        port_count: 8,
+        port_count: 11,
         port_descriptors: PORT_DESCRIPTORS.as_ptr(),
         port_names: PORT_NAMES.0.as_ptr(),
         port_range_hints: PORT_RANGE_HINTS.as_ptr(),
