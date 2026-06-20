@@ -395,6 +395,7 @@ struct ChannelState {
     fft_in: Vec<Complex32>,
     mag: Vec<f32>,
     raw_delay: Vec<f32>,
+    raw_delay_ptr: usize,
 }
 
 impl ChannelState {
@@ -418,7 +419,8 @@ impl ChannelState {
             mcra: McraState::new(),
             fft_in: vec![Complex32::new(0.0, 0.0); FFT_SIZE],
             mag: vec![0.0; BINS],
-            raw_delay: vec![0.0; HOP_SIZE + lookahead_samples],
+            raw_delay: vec![0.0; 8192],
+            raw_delay_ptr: 0,
         }
     }
 }
@@ -518,6 +520,13 @@ struct SvnrPlugin {
     write_thread_handle: Option<thread::JoinHandle<()>>,
 
     auto_ready: bool,
+
+    delta_align_state: usize,
+    align_buf_raw: Vec<f32>,
+    align_buf_out: Vec<f32>,
+    align_idx: usize,
+    delta_total_delay: usize,
+
     silence_timer: f32,
     signal_timer: f32,
     settle_timer: f32,
@@ -775,6 +784,11 @@ extern "C" fn instantiate_svnr(
         write_state,
         write_thread_handle: Some(write_thread_handle),
         auto_ready: false,
+        delta_align_state: 0,
+        align_buf_raw: vec![0.0; 8192],
+        align_buf_out: vec![0.0; 8192],
+        align_idx: 0,
+        delta_total_delay: HOP_SIZE, // Default to HOP_SIZE if not aligned yet
         silence_timer: 0.0,
         signal_timer: 0.0,
         settle_timer: 0.0,
@@ -1414,30 +1428,79 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
             out_r[i] = 0.0;
         }
 
+        if delta_mode && plugin.delta_align_state == 0 {
+            plugin.delta_align_state = 1;
+            plugin.align_idx = 0;
+        } else if !delta_mode {
+            plugin.delta_align_state = 0;
+        }
+
         // Keep bypass delay line fed with dry signal for seamless mode switches
         for i in 0..sample_count {
             let val_l = in_l[i];
             let val_r = in_r[i];
 
-            // Pop the oldest raw sample from the delay line
-            let raw_delayed_l = plugin.left.raw_delay[plugin.left.delay_ptr];
-            let raw_delayed_r = plugin.right.raw_delay[plugin.right.delay_ptr];
+            // 1. Write to raw delay buffer
+            plugin.left.raw_delay[plugin.left.raw_delay_ptr] = raw_l[i];
+            plugin.right.raw_delay[plugin.right.raw_delay_ptr] = raw_r[i];
 
+            // 2. Read aligned raw sample
+            let read_idx_l = (plugin.left.raw_delay_ptr + 8192 - plugin.delta_total_delay) % 8192;
+            let read_idx_r = (plugin.right.raw_delay_ptr + 8192 - plugin.delta_total_delay) % 8192;
+            let raw_delayed_l = plugin.left.raw_delay[read_idx_l];
+            let raw_delayed_r = plugin.right.raw_delay[read_idx_r];
+
+            // 3. Bypass delay line (legacy, used for bypass mode)
             plugin.left.delay_line[plugin.left.delay_ptr] = val_l;
             plugin.right.delay_line[plugin.right.delay_ptr] = val_r;
 
-            plugin.left.raw_delay[plugin.left.delay_ptr] = raw_l[i];
-            plugin.right.raw_delay[plugin.right.delay_ptr] = raw_r[i];
-
-            if delta_mode {
-                out_l[i] = raw_delayed_l - out_l[i];
-                out_r[i] = raw_delayed_r - out_r[i];
+            // 4. Auto-align delta mode
+            if plugin.delta_align_state == 1 {
+                if plugin.align_idx < 8192 {
+                    plugin.align_buf_raw[plugin.align_idx] = raw_l[i];
+                    plugin.align_buf_out[plugin.align_idx] = out_l[i];
+                    plugin.align_idx += 1;
+                } else {
+                    // Compute cross correlation
+                    let mut best_d = plugin.delta_total_delay;
+                    let mut max_corr = 0.0;
+                    let out_slice = &plugin.align_buf_out[4096..5120]; // 1024 samples
+                    
+                    let mut energy = 0.0;
+                    for x in out_slice { energy += x * x; }
+                    
+                    if energy > 1e-5 {
+                        for d in 0..2048 {
+                            let mut corr = 0.0;
+                            for j in 0..1024 {
+                                corr += out_slice[j] * plugin.align_buf_raw[4096 + j - d];
+                            }
+                            if corr > max_corr {
+                                max_corr = corr;
+                                best_d = d;
+                            }
+                        }
+                        plugin.delta_total_delay = best_d;
+                        plugin.delta_align_state = 2; // Aligned
+                        println!("[SVNR] Delta mode auto-aligned with latency offset: {} samples", best_d);
+                    } else {
+                        // Not enough energy to align, try again
+                        plugin.align_idx = 0;
+                    }
+                }
             }
 
-            plugin.left.delay_ptr =
-                (plugin.left.delay_ptr + 1) % (HOP_SIZE + plugin.lookahead_samples);
-            plugin.right.delay_ptr =
-                (plugin.right.delay_ptr + 1) % (HOP_SIZE + plugin.lookahead_samples);
+            if delta_mode {
+                if plugin.delta_align_state == 2 {
+                    out_l[i] = raw_delayed_l - out_l[i];
+                    out_r[i] = raw_delayed_r - out_r[i];
+                }
+            }
+
+            plugin.left.delay_ptr = (plugin.left.delay_ptr + 1) % (HOP_SIZE + plugin.lookahead_samples);
+            plugin.right.delay_ptr = (plugin.right.delay_ptr + 1) % (HOP_SIZE + plugin.lookahead_samples);
+            plugin.left.raw_delay_ptr = (plugin.left.raw_delay_ptr + 1) % 8192;
+            plugin.right.raw_delay_ptr = (plugin.right.raw_delay_ptr + 1) % 8192;
         }
     }
 
