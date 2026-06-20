@@ -419,7 +419,10 @@ impl ChannelState {
 struct WriteThreadState {
     write_buffer: Vec<f32>,
     write_pending: bool,
-    status_json: Option<String>,
+    status_cii: u32,
+    status_mcra_active: bool,
+    status_is_learning: bool,
+    status_pending: bool,
     thread_should_exit: bool,
 }
 
@@ -448,10 +451,6 @@ impl SampleBuffer {
         self.count
     }
 
-    #[inline]
-    fn is_empty(&self) -> bool {
-        self.count == 0
-    }
 
     #[inline]
     fn push(&mut self, val: f32) {
@@ -608,11 +607,11 @@ extern "C" fn instantiate_svnr(
     let mut left = ChannelState::new(sample_rate as u32, lookahead_samples);
     let mut right = ChannelState::new(sample_rate as u32, lookahead_samples);
 
-    // Hann Window setup (satisfies constant-overlap-add constraint)
+    // Sine Window setup (satisfies constant-overlap-add constraint perfectly)
     let mut window = vec![0.0; FFT_SIZE];
     for i in 0..FFT_SIZE {
-        window[i] =
-            0.5 * (1.0 - ((2.0 * std::f32::consts::PI * i as f32) / (FFT_SIZE - 1) as f32).cos());
+        let w = 0.5 * (1.0 - ((2.0 * std::f32::consts::PI * i as f32) / (FFT_SIZE as f32)).cos());
+        window[i] = w.sqrt();
     }
 
     // Attempt to restore noise fingerprint baseline from XDG config directory
@@ -643,7 +642,10 @@ extern "C" fn instantiate_svnr(
         Mutex::new(WriteThreadState {
             write_buffer: vec![0.0; BINS * 2],
             write_pending: false,
-            status_json: None,
+            status_cii: 0,
+            status_mcra_active: false,
+            status_is_learning: false,
+            status_pending: false,
             thread_should_exit: false,
         }),
         Condvar::new(),
@@ -654,7 +656,7 @@ extern "C" fn instantiate_svnr(
         let (lock, cvar) = &*write_state_clone;
         loop {
             let mut state = lock.lock().unwrap();
-            while !state.write_pending && state.status_json.is_none() && !state.thread_should_exit {
+            while !state.write_pending && !state.status_pending && !state.thread_should_exit {
                 state = cvar.wait(state).unwrap();
             }
             if state.thread_should_exit {
@@ -668,7 +670,16 @@ extern "C" fn instantiate_svnr(
                 None
             };
 
-            let status_json = state.status_json.take();
+            let status_data = if state.status_pending {
+                state.status_pending = false;
+                Some((
+                    state.status_cii,
+                    state.status_mcra_active,
+                    state.status_is_learning,
+                ))
+            } else {
+                None
+            };
             drop(state);
 
             if let Some(buf) = &temp_buffer {
@@ -684,7 +695,11 @@ extern "C" fn instantiate_svnr(
                 }
             }
 
-            if let Some(json) = status_json {
+            if let Some((cii, mcra_active, is_learning)) = status_data {
+                let json = format!(
+                    "{{\"cii\":{},\"mcra_active\":{},\"is_learning\":{}}}\n",
+                    cii, mcra_active, is_learning
+                );
                 let status_path = get_status_path();
                 let tmp_path = format!("{}.tmp", status_path);
                 if let Ok(mut f) = File::create(&tmp_path) {
@@ -821,12 +836,12 @@ fn process_stereo(
 
         let is_transient_l = flux_l > 2.0 * plugin.left.flux_mean && flux_l > 0.01;
         if is_transient_l && plugin.left.transient_hold == 0 {
-            plugin.left.transient_hold = 4; // hold attenuation drop for 4 blocks (~42ms)
+            plugin.left.transient_hold = 2; // hold attenuation drop for 2 blocks (~21ms)
         }
 
         let is_transient_r = flux_r > 2.0 * plugin.right.flux_mean && flux_r > 0.01;
         if is_transient_r && plugin.right.transient_hold == 0 {
-            plugin.right.transient_hold = 4;
+            plugin.right.transient_hold = 2;
         }
 
         // 4. Update the MCRA dynamic tracker
@@ -903,8 +918,8 @@ fn process_stereo(
                 high_freq_boost_r
             };
 
-            let alpha_l = 0.5 + (strength_l * 0.25 * band_weight_l * freq_weight);
-            let alpha_r = 0.5 + (strength_r * 0.25 * band_weight_r * freq_weight);
+            let alpha_l = (strength_l * 0.1 * band_weight_l * freq_weight).min(1.0);
+            let alpha_r = (strength_r * 0.1 * band_weight_r * freq_weight).min(1.0);
 
             let mut out_l_re = l_real;
             let mut out_l_im = l_imag;
@@ -1033,7 +1048,7 @@ fn process_stereo(
         fft_inverse.process(&mut plugin.right.fft_in);
 
         // Hanning synthesis window + overlap-add (COLA normalization scale)
-        let scale = 1.3333333 / (FFT_SIZE as f32);
+        let scale = 1.0 / (FFT_SIZE as f32);
         for i in 0..FFT_SIZE {
             let ws = plugin.window[i] * scale;
             plugin.left.output_accum[i] += plugin.left.fft_in[i].re * ws;
@@ -1191,8 +1206,7 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
 
             plugin.left.lookahead_delay[plugin.left.lookahead_ptr] = val_l;
             plugin.right.lookahead_delay[plugin.right.lookahead_ptr] = val_r;
-            plugin.left.lookahead_ptr =
-                (plugin.left.lookahead_ptr + 1) % plugin.lookahead_samples;
+            plugin.left.lookahead_ptr = (plugin.left.lookahead_ptr + 1) % plugin.lookahead_samples;
             plugin.right.lookahead_ptr =
                 (plugin.right.lookahead_ptr + 1) % plugin.lookahead_samples;
 
@@ -1238,10 +1252,10 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
             }
 
             if transient_detected_l {
-                plugin.left.transient_hold = 4;
+                plugin.left.transient_hold = 2;
             }
             if transient_detected_r {
-                plugin.right.transient_hold = 4;
+                plugin.right.transient_hold = 2;
             }
 
             let mut out_block_l = [0.0; HOP_SIZE];
@@ -1336,7 +1350,7 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
         }
     }
 
-    // Write real-time status details to JSON every ~1s
+    // Write real-time status details every ~1s
     plugin.status_write_counter += 1;
     let frames_per_sec = (plugin.sample_rate as f32 / HOP_SIZE as f32).round() as usize;
     if plugin.status_write_counter >= frames_per_sec {
@@ -1344,13 +1358,12 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
         let cii = ((plugin.left.tkeo.cii + plugin.right.tkeo.cii) * 0.5 * 100.0).round() as u32;
         let mcra_active = plugin.left.mcra.initialized && plugin.right.mcra.initialized;
         let is_learning = plugin.is_learning;
-        let json = format!(
-            "{{\"cii\":{},\"mcra_active\":{},\"is_learning\":{}}}\n",
-            cii, mcra_active, is_learning
-        );
         let (lock, cvar) = &*plugin.write_state;
         if let Ok(mut state) = lock.try_lock() {
-            state.status_json = Some(json);
+            state.status_cii = cii;
+            state.status_mcra_active = mcra_active;
+            state.status_is_learning = is_learning;
+            state.status_pending = true;
             cvar.notify_one();
         }
     }
