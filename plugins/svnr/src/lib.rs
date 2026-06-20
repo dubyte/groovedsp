@@ -16,6 +16,8 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::slice;
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::atomic::{AtomicU32, AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 use std::thread;
 
 // ============================================================================
@@ -419,10 +421,6 @@ impl ChannelState {
 struct WriteThreadState {
     write_buffer: Vec<f32>,
     write_pending: bool,
-    status_cii: u32,
-    status_mcra_active: bool,
-    status_is_learning: bool,
-    status_pending: bool,
     thread_should_exit: bool,
 }
 
@@ -502,7 +500,7 @@ struct SvnrPlugin {
     learn_frame_count: usize,
     is_learning: bool,
 
-    write_state: Arc<(Mutex<WriteThreadState>, Condvar)>,
+    write_state: Arc<(Mutex<WriteThreadState>, Condvar, AtomicU32, AtomicBool, AtomicBool)>,
     write_thread_handle: Option<thread::JoinHandle<()>>,
 
     auto_ready: bool,
@@ -641,22 +639,31 @@ extern "C" fn instantiate_svnr(
         Mutex::new(WriteThreadState {
             write_buffer: vec![0.0; BINS * 2],
             write_pending: false,
-            status_cii: 0,
-            status_mcra_active: false,
-            status_is_learning: false,
-            status_pending: false,
             thread_should_exit: false,
         }),
         Condvar::new(),
+        AtomicU32::new(0),
+        AtomicBool::new(false),
+        AtomicBool::new(false),
     ));
 
     let write_state_clone = Arc::clone(&write_state);
     let write_thread_handle = thread::spawn(move || {
-        let (lock, cvar) = &*write_state_clone;
+        let (lock, cvar, atomic_cii, atomic_mcra, atomic_learning) = &*write_state_clone;
+        let mut last_status_write = Instant::now();
         loop {
             let mut state = lock.lock().unwrap();
-            while !state.write_pending && !state.status_pending && !state.thread_should_exit {
-                state = cvar.wait(state).unwrap();
+            while !state.write_pending && !state.thread_should_exit {
+                let now = Instant::now();
+                if now.duration_since(last_status_write) >= Duration::from_secs(1) {
+                    break;
+                }
+                let timeout = Duration::from_secs(1) - now.duration_since(last_status_write);
+                let (new_state, timeout_res) = cvar.wait_timeout(state, timeout).unwrap();
+                state = new_state;
+                if timeout_res.timed_out() {
+                    break;
+                }
             }
             if state.thread_should_exit {
                 break;
@@ -665,17 +672,6 @@ extern "C" fn instantiate_svnr(
             let temp_buffer = if state.write_pending {
                 state.write_pending = false;
                 Some(state.write_buffer.clone())
-            } else {
-                None
-            };
-
-            let status_data = if state.status_pending {
-                state.status_pending = false;
-                Some((
-                    state.status_cii,
-                    state.status_mcra_active,
-                    state.status_is_learning,
-                ))
             } else {
                 None
             };
@@ -694,7 +690,13 @@ extern "C" fn instantiate_svnr(
                 }
             }
 
-            if let Some((cii, mcra_active, is_learning)) = status_data {
+            let now = Instant::now();
+            if now.duration_since(last_status_write) >= Duration::from_secs(1) {
+                last_status_write = now;
+                let cii = atomic_cii.load(Ordering::Relaxed);
+                let mcra_active = atomic_mcra.load(Ordering::Relaxed);
+                let is_learning = atomic_learning.load(Ordering::Relaxed);
+                
                 let json = format!(
                     "{{\"cii\":{},\"mcra_active\":{},\"is_learning\":{}}}\n",
                     cii, mcra_active, is_learning
@@ -1309,7 +1311,7 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
 
                     // Push noise profile buffer asynchronously to disk writer thread
                     {
-                        let (lock, cvar) = &*plugin.write_state;
+                        let (lock, cvar, _, _, _) = &*plugin.write_state;
                         let mut state = lock.lock().unwrap();
                         state.write_buffer[0..BINS].copy_from_slice(&plugin.left.noise_profile);
                         state.write_buffer[BINS..BINS * 2]
@@ -1357,14 +1359,10 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
         let cii = ((plugin.left.tkeo.cii + plugin.right.tkeo.cii) * 0.5 * 100.0).round() as u32;
         let mcra_active = plugin.left.mcra.initialized && plugin.right.mcra.initialized;
         let is_learning = plugin.is_learning;
-        let (lock, cvar) = &*plugin.write_state;
-        if let Ok(mut state) = lock.try_lock() {
-            state.status_cii = cii;
-            state.status_mcra_active = mcra_active;
-            state.status_is_learning = is_learning;
-            state.status_pending = true;
-            cvar.notify_one();
-        }
+        let (_, _, atomic_cii, atomic_mcra, atomic_learning) = &*plugin.write_state;
+        atomic_cii.store(cii, Ordering::Relaxed);
+        atomic_mcra.store(mcra_active, Ordering::Relaxed);
+        atomic_learning.store(is_learning, Ordering::Relaxed);
     }
 }
 
@@ -1376,7 +1374,7 @@ extern "C" fn cleanup_svnr(instance: LADSPA_Handle) {
 
     // Shutdown file writer thread cleanly
     {
-        let (lock, cvar) = &*plugin.write_state;
+        let (lock, cvar, _, _, _) = &*plugin.write_state;
         let mut state = lock.lock().unwrap();
         state.thread_should_exit = true;
         cvar.notify_one();
