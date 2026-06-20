@@ -245,16 +245,15 @@ def main():
     send_plugin_param(osc_port, vst0_path, "DeCrackle.so", "surface", 0.25)
 
     if mode == "delta":
-        dry_wet_val = 0.0
+        dry_wet_val = 0.0  # Airwindows 0.0 is Delta
     elif mode == "pass-through":
-        dry_wet_val = 0.0
+        dry_wet_val = 0.5  # Airwindows 0.5 is Dry
     else:
         dry_wet_val = pmap["decrackle_drywet"]
     send_plugin_param(osc_port, vst0_path, "DeCrackle.so", "dry_wet", dry_wet_val)
     print(f"Applied DeCrackle parameters: threshold={decrackle_threshold:.2f}, dry_wet={dry_wet_val}")
 
     # 6. Map restoration_level to DeBess (Index 2)
-    # If mode is delta or pass-through, we bypass DeBess by setting Intensity and Sense to 0.0.
     if mode == "delta" or mode == "pass-through":
         debess_intensity = 0.0
         debess_sense = 0.0
@@ -270,7 +269,6 @@ def main():
     print(f"Applied DeBess parameters: Intense={debess_intensity:.2f}, Sense={debess_sense:.2f}")
 
     # 7. Map restoration_level to SVNR (Index 1)
-    # If a learn cycle is in progress, bypass MUST be 0.0 so the DSP loop runs
     if svnr_learn > 0.0:
         effective_svnr_bypass = 0.0
     else:
@@ -286,6 +284,26 @@ def main():
     send_osc_message(osc_port, svnr_path, "if", 1, svnr_learn)
     send_osc_message(osc_port, svnr_path, "if", 2, svnr_strength_scaled)
     send_osc_message(osc_port, svnr_path, "if", 3, svnr_floor)
+
+    # 8. Use Carla's native set_active bypass for guaranteed transparency
+    # Route: /<client>/<plugin_index>/set_active (i: 1=active, 0=bypassed)
+    active_path_0 = f"/{osc_client}/0/set_active"
+    active_path_1 = f"/{osc_client}/1/set_active"
+    active_path_2 = f"/{osc_client}/2/set_active"
+
+    if mode == "pass-through":
+        send_osc_message(osc_port, active_path_0, "i", 0)
+        send_osc_message(osc_port, active_path_2, "i", 0)
+        # SVNR is bypassed via parameter, but let's also bypass host-level
+        send_osc_message(osc_port, active_path_1, "i", 0)
+    elif mode == "delta":
+        send_osc_message(osc_port, active_path_0, "i", 1)  # Active to output delta (dry_wet=0.0)
+        send_osc_message(osc_port, active_path_2, "i", 0)  # Bypassed
+        send_osc_message(osc_port, active_path_1, "i", 0)  # Bypassed
+    else:
+        send_osc_message(osc_port, active_path_0, "i", 1)
+        send_osc_message(osc_port, active_path_2, "i", 1)
+        send_osc_message(osc_port, active_path_1, "i", 1)
 
     print(f"Applied Stage 2 (SVNR) settings via OSC path {svnr_path} on port {osc_port}")
 
