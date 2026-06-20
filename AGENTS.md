@@ -103,6 +103,7 @@ Python code must use `os.path.expanduser("~/.config/groovedsp")`, not repo-local
 - `plugins/svnr/Cargo.toml`: `crate-type = ["cdylib"]`, depends on `rustfft`, `libc`, `directories`
 - Large precalculated LUT (`M_V_LUT`) for confluent hypergeometric function; do not regenerate casually
 - `#![allow(...)]` block at top of `lib.rs` suppresses many clippy lints intentionally for DSP math clarity
+- Real-time safe: DSP audio loop uses lock-free atomic variables (`std::sync::atomic`) for status reporting to avoid priority inversion and audio dropouts
 - When modifying DSP routines, add concise comments explaining the physical/mathematical principle
 
 ## Packaging
@@ -115,7 +116,7 @@ Python code must use `os.path.expanduser("~/.config/groovedsp")`, not repo-local
 ## Gotchas
 
 - `backend/run_backend.py` adds `~/Downloads/builds/Carla/source/frontend` to `sys.path` to import `carla_backend` — this path is hardcoded for the developer's local Carla build
-- `apply_settings.py` disconnects **all** JACK connections before re-routing; brief audio interruption on mode change
+- `apply_settings.py` caches the current mode and only disconnects/re-routes JACK connections when the mode actually changes; adjusting sliders is seamless without audio interruption
 - `run_backend.py` auto-resets `svnr_learn` to 0.0 in `config.json` when the plugin signals learning is complete
 - `capture_audio.py` requires an active JACK server with `SVNR:Output Left` port visible
 - `play_chime.py` uses raw `ctypes.CDLL("libjack.so.0")` — no `jack-client` Python package
