@@ -892,6 +892,17 @@
                 </div>
             </div>
 
+            <!-- Calibration Buttons -->
+            <button id="btn-learn" class="btn-calibrate" onclick="triggerLearnNoise()">
+                <div class="spinner"></div>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v20M17 5v14M22 9v6M7 7v10M2 10v4"/></svg>
+                <span id="btn-learn-text">Learn Surface Noise</span>
+            </button>
+            <button id="btn-calibrate-cart" class="btn-calibrate" onclick="triggerCartridgeCalibration()">
+                <div class="spinner"></div>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 8v4l3 3"/></svg>
+                <span id="btn-calibrate-cart-text">Auto-Calibrate Input Gain</span>
+            </button>
 
         </div>
 
@@ -1162,30 +1173,57 @@
         }
 
         // Trigger noise profiling (learn mode)
-        async function triggerCalibration() {
-            const btn = document.getElementById('btn-calibrate');
-            const btnText = document.getElementById('btn-text');
+        async function triggerLearnNoise() {
+            const btn = document.getElementById('btn-learn');
+            const btnText = document.getElementById('btn-learn-text');
             
             btn.disabled = true;
-            btnText.textContent = 'Calibrating Noise Profile...';
+            btnText.textContent = 'Learning Groove Noise...';
             
             try {
                 const response = await fetch('/learn_noise', { method: 'POST' });
                 const data = await response.json();
                 if (data.success) {
                     showToast('Groove profiling triggered');
-                    // Immediately trigger status refresh to show busy state
                     refreshStatus();
                 } else {
-                    showToast('Failed to trigger calibration', 'error');
-                    btn.disabled = false;
-                    btnText.textContent = 'Calibrate Noise Profile';
+                    showToast('Failed to trigger learning', 'error');
                 }
             } catch (err) {
                 console.error(err);
-                showToast('Network error starting calibration', 'error');
+                showToast('Network error starting learning', 'error');
+            } finally {
+                setTimeout(() => {
+                    btn.disabled = false;
+                    btnText.textContent = 'Learn Surface Noise';
+                }, 2000);
+            }
+        }
+
+        // Trigger cartridge calibration
+        async function triggerCartridgeCalibration() {
+            const btn = document.getElementById('btn-calibrate-cart');
+            const btnText = document.getElementById('btn-calibrate-cart-text');
+            
+            btn.disabled = true;
+            btnText.textContent = 'Measuring Peak (5s)...';
+            showToast('Play loud section. Measuring...');
+            
+            try {
+                const response = await fetch('/calibrate_cartridge', { method: 'POST' });
+                const data = await response.json();
+                if (data.success) {
+                    showToast('Cartridge calibrated successfully!');
+                    refreshStatus();
+                } else {
+                    showToast('Calibration failed', 'error');
+                }
+            } catch (err) {
+                console.error(err);
+                showToast('Network error during calibration', 'error');
+            } finally {
                 btn.disabled = false;
-                btnText.textContent = 'Calibrate Noise Profile';
+                btnText.textContent = 'Auto-Calibrate Input Gain';
             }
         }
 

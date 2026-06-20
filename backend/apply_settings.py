@@ -322,8 +322,11 @@ def main():
     svnr_path = f"/{osc_client}/1/set_parameter_value"
     vst2_path = f"/{osc_client}/2/set_parameter_value"
 
+    cartridge_peak = float(config.get("cartridge_peak", 1.0))
+
     # 5. Map restoration_level to DeCrackle (Index 0)
-    decrackle_threshold = 1.0 - level_pct * 0.7 * pmap["decrackle_threshold_mul"]
+    base_thresh = 1.0 - level_pct * 0.7 * pmap["decrackle_threshold_mul"]
+    decrackle_threshold = base_thresh * cartridge_peak
     send_plugin_param(osc_port, vst0_path, "DeCrackle.so", "filter", 0.4)
     send_plugin_param(osc_port, vst0_path, "DeCrackle.so", "window", 0.5)
     send_plugin_param(osc_port, vst0_path, "DeCrackle.so", "threshold", decrackle_threshold)
@@ -362,7 +365,7 @@ def main():
         effective_svnr_bypass = 1.0 if (mode == "pass-through" or mode == "delta") else pmap["svnr_bypass"]
 
     svnr_strength_scaled = level_pct * 10.0 * pmap["svnr_strength_mul"]
-    svnr_floor = 0.02
+    svnr_floor = 0.02 * cartridge_peak
 
     print(
         f"Sending SVNR settings: Bypass={effective_svnr_bypass}, Learn={svnr_learn}, Strength={svnr_strength_scaled:.2f}, Floor={svnr_floor}"

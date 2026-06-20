@@ -279,6 +279,23 @@ def learn_noise():
     return jsonify({"success": success, "message": "Learning triggered successfully"})
 
 
+@app.route("/calibrate_cartridge", methods=["POST"])
+def calibrate_cartridge():
+    """Run the auto-gain calibration script."""
+    script_path = os.path.join(BACKEND_DIR, "calibrate_cartridge.py")
+    try:
+        subprocess.run(["python3", script_path], check=True, timeout=10)
+        success = run_apply_settings()
+        return jsonify(
+            {
+                "success": success,
+                "message": "Cartridge calibrated successfully" if success else "Calibration ran but failed to apply",
+            }
+        )
+    except Exception as e:
+        return jsonify({"success": False, "message": f"Calibration failed: {e}"}), 500
+
+
 @app.route("/reset_defaults", methods=["POST"])
 def reset_defaults():
     """Reset configuration to recommendations."""
