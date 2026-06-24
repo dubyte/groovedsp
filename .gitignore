@@ -20,6 +20,7 @@ Thumbs.db
 .vscode/
 *.swp
 *.swo
+.local/
 
 # --- Runtime Data (Local Configuration & Status) ---
 # Note: These files are generated at runtime under ~/.config/groovedsp/
