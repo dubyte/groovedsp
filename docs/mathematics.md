@@ -20,8 +20,8 @@ The continuous audio stream is segmented into overlapping frames, windowed, and 
 ### Synthesis (IFFT & Overlap-Add)
 - Reconstructed spectral bins are transformed back into time-domain grains via the Inverse DFT (IFFT).
 - A synthesis window and scaling factor are applied to reconstruct the output stream:
-  $$x_{out}(n) = \sum_{l} x_{grain}(n - l \cdot R) \cdot w(n - l \cdot R) \cdot \frac{4}{3N}$$
-  where the factor $\frac{4}{3N}$ compensates for the Hanning window's amplitude loss in a 50% overlap configuration.
+  $$x_{out}(n) = \sum_{l} x_{grain}(n - l \cdot R) \cdot w(n - l \cdot R) \cdot \frac{1}{N}$$
+  where the factor $\frac{1}{N}$ compensates for the unnormalized IFFT. The sqrt-Hann analysis and synthesis windows combine to a Hann window whose COLA sum is 1.0 at 50% overlap, so no additional window normalization is required.
 
 ---
 

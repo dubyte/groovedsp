@@ -482,7 +482,8 @@ struct SharedAtomics {
     learning: AtomicBool,
     /// Log event flags — audio thread sets these; writer thread prints and clears.
     /// 0 = no event, 1 = auto-cal armed, 2 = auto-cal triggered,
-    /// 3 = learning started, 4 = learning cancelled, 5 = learning completed
+    /// 3 = learning started, 4 = learning cancelled, 5 = learning completed,
+    /// 6 = fingerprint write deferred (lock contention)
     log_event: AtomicU8,
 }
 
@@ -785,6 +786,9 @@ extern "C" fn instantiate_svnr(
                 3 => println!("[SVNR] Noise learning active..."),
                 4 => println!("[SVNR] Noise learning cancelled."),
                 5 => println!("[SVNR] Fingerprint learning completed. Saved to disk."),
+                6 => eprintln!(
+                    "[SVNR] Warning: fingerprint write deferred (writer lock contention)."
+                ),
                 _ => {}
             }
         }
@@ -1080,8 +1084,10 @@ fn process_stereo(
         fft_inverse.process(&mut plugin.left.fft_in);
         fft_inverse.process(&mut plugin.right.fft_in);
 
-        // Hanning synthesis window + overlap-add (COLA normalization scale)
-        let scale = 4.0 / (3.0 * FFT_SIZE as f32);
+        // Hanning synthesis window + overlap-add
+        // COLA normalization: sqrt-Hann analysis × sqrt-Hann synthesis = Hann.
+        // Hann COLA sum with 50% overlap ≈ 1.0, so only IFFT normalization (1/N) is needed.
+        let scale = 1.0 / (FFT_SIZE as f32);
         for i in 0..FFT_SIZE {
             let ws = plugin.window[i] * scale;
             plugin.left.output_accum[i] += plugin.left.fft_in[i].re * ws;
@@ -1289,6 +1295,11 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
             plugin.in_buf_r.push(in_r[i]);
         }
 
+        // Clone FFT plan Arcs once per run_svnr call (not per block) to avoid
+        // repeated atomic inc/dec inside the processing loop.
+        let fft_fwd = Arc::clone(&plugin.fft_forward);
+        let fft_inv = Arc::clone(&plugin.fft_inverse);
+
         // Process only when a full HOP_SIZE block is available
         while plugin.in_buf_l.len() >= HOP_SIZE && plugin.in_buf_r.len() >= HOP_SIZE {
             let mut in_block_l = [0.0; HOP_SIZE];
@@ -1330,8 +1341,6 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
             let mut out_block_l = [0.0; HOP_SIZE];
             let mut out_block_r = [0.0; HOP_SIZE];
 
-            let fft_fwd = Arc::clone(&plugin.fft_forward);
-            let fft_inv = Arc::clone(&plugin.fft_inverse);
             process_stereo(
                 plugin,
                 &*fft_fwd,
@@ -1390,10 +1399,13 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
                                 .copy_from_slice(&plugin.right.noise_profile);
                             state.write_pending = true;
                             cvar.notify_one();
+                            plugin.write_state.2.log_event.store(5, Ordering::Relaxed);
+                        } else {
+                            // Lock contention — fingerprint write deferred.
+                            // Profile remains in memory; will be written on next learning cycle.
+                            plugin.write_state.2.log_event.store(6, Ordering::Relaxed);
                         }
                     }
-
-                    plugin.write_state.2.log_event.store(5, Ordering::Relaxed);
                 }
             }
         }
