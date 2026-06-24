@@ -1,7 +1,6 @@
 #![allow(
     non_camel_case_types,
     clippy::too_many_arguments,
-    clippy::manual_c_str_literals,
     clippy::collapsible_if,
     clippy::manual_range_contains,
     clippy::manual_memcpy,
@@ -600,14 +599,14 @@ struct PortNamesWrapper([*const c_char; 8]);
 unsafe impl Sync for PortNamesWrapper {}
 
 static PORT_NAMES: PortNamesWrapper = PortNamesWrapper([
-    b"Input Left\0".as_ptr() as *const c_char,
-    b"Input Right\0".as_ptr() as *const c_char,
-    b"Output Left\0".as_ptr() as *const c_char,
-    b"Output Right\0".as_ptr() as *const c_char,
-    b"Bypass\0".as_ptr() as *const c_char,
-    b"Learn\0".as_ptr() as *const c_char,
-    b"Strength\0".as_ptr() as *const c_char,
-    b"Floor\0".as_ptr() as *const c_char,
+    c"Input Left".as_ptr(),
+    c"Input Right".as_ptr(),
+    c"Output Left".as_ptr(),
+    c"Output Right".as_ptr(),
+    c"Bypass".as_ptr(),
+    c"Learn".as_ptr(),
+    c"Strength".as_ptr(),
+    c"Floor".as_ptr(),
 ]);
 
 static PORT_RANGE_HINTS: [LADSPA_PortRangeHint; 8] = [
@@ -858,8 +857,8 @@ extern "C" fn connect_port_svnr(
 // ============================================================================
 fn process_stereo(
     plugin: &mut SvnrPlugin,
-    fft_forward: &Arc<dyn rustfft::Fft<f32>>,
-    fft_inverse: &Arc<dyn rustfft::Fft<f32>>,
+    fft_forward: &dyn rustfft::Fft<f32>,
+    fft_inverse: &dyn rustfft::Fft<f32>,
     input_block_l: &[f32; HOP_SIZE],
     input_block_r: &[f32; HOP_SIZE],
     output_block_l: &mut [f32; HOP_SIZE],
@@ -1065,6 +1064,13 @@ fn process_stereo(
 
         // Conjugate symmetry reconstruction for IFFT
         let half_fft = FFT_SIZE / 2;
+
+        // Enforce real-valued DC and Nyquist bins (prevent IFFT reconstruction artifacts)
+        plugin.left.fft_in[0].im = 0.0;
+        plugin.left.fft_in[half_fft].im = 0.0;
+        plugin.right.fft_in[0].im = 0.0;
+        plugin.right.fft_in[half_fft].im = 0.0;
+
         for i in 1..half_fft {
             plugin.left.fft_in[FFT_SIZE - i] = plugin.left.fft_in[i].conj();
             plugin.right.fft_in[FFT_SIZE - i] = plugin.right.fft_in[i].conj();
@@ -1119,6 +1125,42 @@ fn process_stereo(
 // ============================================================================
 extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
     let plugin = unsafe { &mut *(instance as *mut SvnrPlugin) };
+
+    // Safety: LADSPA spec requires all ports connected before run().
+    // These assertions catch host bugs in debug builds at zero release cost.
+    debug_assert!(
+        !plugin.port_input_l.is_null(),
+        "SVNR: port_input_l not connected"
+    );
+    debug_assert!(
+        !plugin.port_input_r.is_null(),
+        "SVNR: port_input_r not connected"
+    );
+    debug_assert!(
+        !plugin.port_output_l.is_null(),
+        "SVNR: port_output_l not connected"
+    );
+    debug_assert!(
+        !plugin.port_output_r.is_null(),
+        "SVNR: port_output_r not connected"
+    );
+    debug_assert!(
+        !plugin.port_bypass.is_null(),
+        "SVNR: port_bypass not connected"
+    );
+    debug_assert!(
+        !plugin.port_learn.is_null(),
+        "SVNR: port_learn not connected"
+    );
+    debug_assert!(
+        !plugin.port_strength.is_null(),
+        "SVNR: port_strength not connected"
+    );
+    debug_assert!(
+        !plugin.port_floor.is_null(),
+        "SVNR: port_floor not connected"
+    );
+
     let bypass = unsafe { *plugin.port_bypass >= 0.5 };
 
     if bypass {
@@ -1288,12 +1330,12 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
             let mut out_block_l = [0.0; HOP_SIZE];
             let mut out_block_r = [0.0; HOP_SIZE];
 
-            let fft_forward = Arc::clone(&plugin.fft_forward);
-            let fft_inverse = Arc::clone(&plugin.fft_inverse);
+            let fft_fwd = Arc::clone(&plugin.fft_forward);
+            let fft_inv = Arc::clone(&plugin.fft_inverse);
             process_stereo(
                 plugin,
-                &fft_forward,
-                &fft_inverse,
+                &*fft_fwd,
+                &*fft_inv,
                 &in_block_l,
                 &in_block_r,
                 &mut out_block_l,
@@ -1424,11 +1466,11 @@ pub extern "C" fn ladspa_descriptor(index: libc::c_ulong) -> *const LADSPA_Descr
 
     DESCRIPTOR.get_or_init(|| LADSPA_Descriptor {
         unique_id: 1989,
-        label: b"svnr\0".as_ptr() as *const c_char,
+        label: c"svnr".as_ptr(),
         properties: LADSPA_PROPERTY_REALTIME,
-        name: b"Surface Vinyl Noise Reduction (SVNR)\0".as_ptr() as *const c_char,
-        maker: b"Groove DSP Team\0".as_ptr() as *const c_char,
-        copyright: b"Copyright (c) 2026, GPLv3\0".as_ptr() as *const c_char,
+        name: c"Surface Vinyl Noise Reduction (SVNR)".as_ptr(),
+        maker: c"Groove DSP Team".as_ptr(),
+        copyright: c"Copyright (c) 2026, GPLv3".as_ptr(),
         port_count: 8,
         port_descriptors: PORT_DESCRIPTORS.as_ptr(),
         port_names: PORT_NAMES.0.as_ptr(),
