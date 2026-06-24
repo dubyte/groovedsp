@@ -15,10 +15,10 @@ use std::ffi::{c_char, c_void};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::slice;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
-use std::sync::atomic::{AtomicU32, AtomicBool, Ordering};
-use std::time::{Duration, Instant};
 use std::thread;
+use std::time::{Duration, Instant};
 
 // ============================================================================
 // Constants and LADSPA Port Indices
@@ -156,7 +156,9 @@ impl TkeoDetector {
         }
     }
     fn process(&mut self, x: f32) -> bool {
-        let y = self.hp.process(x);
+        // Clamp TKEO input to prevent explosive instability on corrupted samples
+        let x_clamped = x.clamp(-10.0, 10.0);
+        let y = self.hp.process(x_clamped);
         self.history[0] = self.history[1];
         self.history[1] = self.history[2];
         self.history[2] = y;
@@ -274,6 +276,55 @@ impl McraState {
     fn noise_magnitude(&self, i: usize) -> f32 {
         self.noise_est[i].sqrt()
     }
+}
+
+// ============================================================================
+// Per-Bin Channel Gain Application
+// Applies Ephraim-Malah MMSE gain with noise masking, decision-directed SNR,
+// spectral floor, and temporal gain smoothing for a single frequency bin.
+// ============================================================================
+#[inline]
+fn apply_bin_gain(
+    mag: f32,
+    fft_re: f32,
+    fft_im: f32,
+    noise_val: f32,
+    prev_clean_mag: &mut f32,
+    gain_smooth: &mut f32,
+    alpha: f32,
+    floor_val: f32,
+) -> (f32, f32) {
+    if noise_val <= 0.0 {
+        *prev_clean_mag = mag;
+        return (fft_re, fft_im);
+    }
+
+    let noise_sq = noise_val * noise_val + 1e-10;
+    let signal_sq = mag * mag;
+    let mut gamma = signal_sq / noise_sq;
+
+    // Noise Masking Threshold: bypass suppression for bins where signal
+    // dominates noise by >30dB — these bins need no cleaning.
+    if noise_sq < signal_sq * 0.001 {
+        gamma = 1000.0;
+    }
+
+    // Decision-Directed a priori SNR estimation (prevents musical noise artifacts)
+    let alpha_dd = 0.98;
+    let prev_clean_sq = *prev_clean_mag * *prev_clean_mag;
+    let xi = alpha_dd * (prev_clean_sq / noise_sq) + (1.0 - alpha_dd) * (gamma - 1.0).max(0.0);
+
+    let em_gain_raw = ephraim_malah_gain(xi, gamma);
+    let em_gain = (1.0 - (1.0 - em_gain_raw) * alpha).clamp(0.0, 1.0);
+
+    let min_floor = noise_val * floor_val * 2.0;
+    let clean_mag = (mag * em_gain).max(min_floor).min(mag);
+    *prev_clean_mag = clean_mag;
+
+    let target_gain = clean_mag / mag.max(1e-6);
+    *gain_smooth = 0.7 * *gain_smooth + 0.3 * target_gain;
+
+    (fft_re * *gain_smooth, fft_im * *gain_smooth)
 }
 
 // ============================================================================
@@ -424,6 +475,18 @@ struct WriteThreadState {
     thread_should_exit: bool,
 }
 
+/// Shared atomics for lock-free communication between the audio thread and
+/// the background writer thread. Avoids any blocking operations on the audio path.
+struct SharedAtomics {
+    cii: AtomicU32,
+    mcra_active: AtomicBool,
+    learning: AtomicBool,
+    /// Log event flags — audio thread sets these; writer thread prints and clears.
+    /// 0 = no event, 1 = auto-cal armed, 2 = auto-cal triggered,
+    /// 3 = learning started, 4 = learning cancelled, 5 = learning completed
+    log_event: AtomicU8,
+}
+
 // ============================================================================
 // Fixed-Capacity Sample Ring Buffer (real-time safe, no allocations)
 // ============================================================================
@@ -500,7 +563,7 @@ struct SvnrPlugin {
     learn_frame_count: usize,
     is_learning: bool,
 
-    write_state: Arc<(Mutex<WriteThreadState>, Condvar, AtomicU32, AtomicBool, AtomicBool)>,
+    write_state: Arc<(Mutex<WriteThreadState>, Condvar, Arc<SharedAtomics>)>,
     write_thread_handle: Option<thread::JoinHandle<()>>,
 
     auto_ready: bool,
@@ -607,7 +670,8 @@ extern "C" fn instantiate_svnr(
     // Sine Window setup (satisfies constant-overlap-add constraint perfectly)
     let mut window = vec![0.0; FFT_SIZE];
     for i in 0..FFT_SIZE {
-        let w = 0.5 * (1.0 - ((2.0 * std::f32::consts::PI * i as f32) / (FFT_SIZE as f32)).cos());
+        let w =
+            0.5 * (1.0 - ((2.0 * std::f32::consts::PI * i as f32) / ((FFT_SIZE - 1) as f32)).cos());
         window[i] = w.sqrt();
     }
 
@@ -635,6 +699,13 @@ extern "C" fn instantiate_svnr(
     }
 
     // Threading for writing fingerprint files asynchronously to avoid blockages
+    let shared = Arc::new(SharedAtomics {
+        cii: AtomicU32::new(0),
+        mcra_active: AtomicBool::new(false),
+        learning: AtomicBool::new(false),
+        log_event: AtomicU8::new(0),
+    });
+
     let write_state = Arc::new((
         Mutex::new(WriteThreadState {
             write_buffer: vec![0.0; BINS * 2],
@@ -642,14 +713,12 @@ extern "C" fn instantiate_svnr(
             thread_should_exit: false,
         }),
         Condvar::new(),
-        AtomicU32::new(0),
-        AtomicBool::new(false),
-        AtomicBool::new(false),
+        Arc::clone(&shared),
     ));
 
     let write_state_clone = Arc::clone(&write_state);
     let write_thread_handle = thread::spawn(move || {
-        let (lock, cvar, atomic_cii, atomic_mcra, atomic_learning) = &*write_state_clone;
+        let (lock, cvar, shared) = &*write_state_clone;
         let mut last_status_write = Instant::now();
         loop {
             let mut state = lock.lock().unwrap();
@@ -693,10 +762,10 @@ extern "C" fn instantiate_svnr(
             let now = Instant::now();
             if now.duration_since(last_status_write) >= Duration::from_secs(1) {
                 last_status_write = now;
-                let cii = atomic_cii.load(Ordering::Relaxed);
-                let mcra_active = atomic_mcra.load(Ordering::Relaxed);
-                let is_learning = atomic_learning.load(Ordering::Relaxed);
-                
+                let cii = shared.cii.load(Ordering::Relaxed);
+                let mcra_active = shared.mcra_active.load(Ordering::Relaxed);
+                let is_learning = shared.learning.load(Ordering::Relaxed);
+
                 let json = format!(
                     "{{\"cii\":{},\"mcra_active\":{},\"is_learning\":{}}}\n",
                     cii, mcra_active, is_learning
@@ -707,6 +776,17 @@ extern "C" fn instantiate_svnr(
                     let _ = f.write_all(json.as_bytes());
                     let _ = std::fs::rename(&tmp_path, &status_path);
                 }
+            }
+
+            // Handle deferred log events from the audio thread
+            let event = shared.log_event.swap(0, Ordering::Relaxed);
+            match event {
+                1 => println!("[SVNR] Auto-calibration armed (silence detected)."),
+                2 => println!("[SVNR] Auto-calibration triggered: learning noise floor."),
+                3 => println!("[SVNR] Noise learning active..."),
+                4 => println!("[SVNR] Noise learning cancelled."),
+                5 => println!("[SVNR] Fingerprint learning completed. Saved to disk."),
+                _ => {}
             }
         }
     });
@@ -931,7 +1011,7 @@ fn process_stereo(
                 plugin.learn_accum_l[i] += l_mag;
                 plugin.learn_accum_r[i] += r_mag;
             } else {
-                // --- LEFT CHANNEL DSP ---
+                // --- LEFT CHANNEL ---
                 let noise_val_l = if plugin.left.mcra.initialized {
                     plugin.left.mcra.noise_magnitude(i)
                 } else if plugin.left.profile_loaded {
@@ -940,46 +1020,18 @@ fn process_stereo(
                     0.0
                 };
 
-                if noise_val_l > 0.0 {
-                    let noise_sq_l = noise_val_l * noise_val_l + 1e-10;
-                    let signal_sq_l = l_mag * l_mag;
-                    let mut gamma_l = signal_sq_l / noise_sq_l;
+                (out_l_re, out_l_im) = apply_bin_gain(
+                    l_mag,
+                    l_real,
+                    l_imag,
+                    noise_val_l,
+                    &mut plugin.left.prev_clean_mag[i],
+                    &mut plugin.left.gain_smooth[i],
+                    alpha_l,
+                    floor_val,
+                );
 
-                    // Noise Masking Threshold: bypass suppression for highly dominant bins
-                    let mask_threshold = signal_sq_l * 0.001; // -30dB
-                    let effective_noise_sq = if noise_sq_l < mask_threshold {
-                        1e-10
-                    } else {
-                        noise_sq_l
-                    };
-                    if effective_noise_sq == 1e-10 {
-                        gamma_l = 1000.0;
-                    }
-
-                    // Decision-Directed a priori SNR estimation (prevents musical noise musical artifacts)
-                    let alpha_dd = 0.98;
-                    let prev_clean_sq =
-                        plugin.left.prev_clean_mag[i] * plugin.left.prev_clean_mag[i];
-                    let xi_l = alpha_dd * (prev_clean_sq / noise_sq_l)
-                        + (1.0 - alpha_dd) * (gamma_l - 1.0).max(0.0);
-
-                    let em_gain_raw = ephraim_malah_gain(xi_l, gamma_l);
-                    let em_gain = (1.0 - (1.0 - em_gain_raw) * alpha_l).clamp(0.0, 1.0);
-
-                    let min_floor_l = noise_val_l * floor_val * 2.0;
-                    let clean_mag_l = (l_mag * em_gain).max(min_floor_l).min(l_mag);
-                    plugin.left.prev_clean_mag[i] = clean_mag_l;
-
-                    let target_gain_l = clean_mag_l / l_mag.max(1e-6);
-                    plugin.left.gain_smooth[i] =
-                        0.7 * plugin.left.gain_smooth[i] + 0.3 * target_gain_l;
-                    out_l_re *= plugin.left.gain_smooth[i];
-                    out_l_im *= plugin.left.gain_smooth[i];
-                } else {
-                    plugin.left.prev_clean_mag[i] = l_mag;
-                }
-
-                // --- RIGHT CHANNEL DSP ---
+                // --- RIGHT CHANNEL ---
                 let noise_val_r = if plugin.right.mcra.initialized {
                     plugin.right.mcra.noise_magnitude(i)
                 } else if plugin.right.profile_loaded {
@@ -988,42 +1040,16 @@ fn process_stereo(
                     0.0
                 };
 
-                if noise_val_r > 0.0 {
-                    let noise_sq_r = noise_val_r * noise_val_r + 1e-10;
-                    let signal_sq_r = r_mag * r_mag;
-                    let mut gamma_r = signal_sq_r / noise_sq_r;
-
-                    let mask_threshold = signal_sq_r * 0.001; // -30dB
-                    let effective_noise_sq = if noise_sq_r < mask_threshold {
-                        1e-10
-                    } else {
-                        noise_sq_r
-                    };
-                    if effective_noise_sq == 1e-10 {
-                        gamma_r = 1000.0;
-                    }
-
-                    let alpha_dd = 0.98;
-                    let prev_clean_sq =
-                        plugin.right.prev_clean_mag[i] * plugin.right.prev_clean_mag[i];
-                    let xi_r = alpha_dd * (prev_clean_sq / noise_sq_r)
-                        + (1.0 - alpha_dd) * (gamma_r - 1.0).max(0.0);
-
-                    let em_gain_raw = ephraim_malah_gain(xi_r, gamma_r);
-                    let em_gain = (1.0 - (1.0 - em_gain_raw) * alpha_r).clamp(0.0, 1.0);
-
-                    let min_floor_r = noise_val_r * floor_val * 2.0;
-                    let clean_mag_r = (r_mag * em_gain).max(min_floor_r).min(r_mag);
-                    plugin.right.prev_clean_mag[i] = clean_mag_r;
-
-                    let target_gain_r = clean_mag_r / r_mag.max(1e-6);
-                    plugin.right.gain_smooth[i] =
-                        0.7 * plugin.right.gain_smooth[i] + 0.3 * target_gain_r;
-                    out_r_re *= plugin.right.gain_smooth[i];
-                    out_r_im *= plugin.right.gain_smooth[i];
-                } else {
-                    plugin.right.prev_clean_mag[i] = r_mag;
-                }
+                (out_r_re, out_r_im) = apply_bin_gain(
+                    r_mag,
+                    r_real,
+                    r_imag,
+                    noise_val_r,
+                    &mut plugin.right.prev_clean_mag[i],
+                    &mut plugin.right.gain_smooth[i],
+                    alpha_r,
+                    floor_val,
+                );
             }
 
             plugin.left.fft_in[i] = Complex32::new(out_l_re, out_l_im);
@@ -1049,7 +1075,7 @@ fn process_stereo(
         fft_inverse.process(&mut plugin.right.fft_in);
 
         // Hanning synthesis window + overlap-add (COLA normalization scale)
-        let scale = 1.0 / (FFT_SIZE as f32);
+        let scale = 4.0 / (3.0 * FFT_SIZE as f32);
         for i in 0..FFT_SIZE {
             let ws = plugin.window[i] * scale;
             plugin.left.output_accum[i] += plugin.left.fft_in[i].re * ws;
@@ -1131,7 +1157,7 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
         plugin.settle_timer = 0.0;
         if plugin.silence_timer >= 10.0 {
             if !plugin.auto_ready {
-                println!("[SVNR] Auto-calibration armed (silence detected).");
+                plugin.write_state.2.log_event.store(1, Ordering::Relaxed);
                 plugin.auto_ready = true;
             }
         }
@@ -1149,7 +1175,7 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
                         unsafe {
                             *plugin.port_learn = 1.0;
                         }
-                        println!("[SVNR] Auto-calibration triggered: learning noise floor.");
+                        plugin.write_state.2.log_event.store(2, Ordering::Relaxed);
                     }
                 }
             } else {
@@ -1181,10 +1207,10 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
         plugin.learn_accum_r.fill(0.0);
         plugin.learn_frame_count = 0;
         plugin.is_learning = true;
-        println!("[SVNR] Noise learning active...");
+        plugin.write_state.2.log_event.store(3, Ordering::Relaxed);
     } else if !learn_signal && plugin.is_learning {
         plugin.is_learning = false;
-        println!("[SVNR] Noise learning cancelled.");
+        plugin.write_state.2.log_event.store(4, Ordering::Relaxed);
     }
 
     let in_l = unsafe { slice::from_raw_parts(plugin.port_input_l, sample_count) };
@@ -1309,18 +1335,23 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
                         *plugin.port_learn = 0.0;
                     }
 
-                    // Push noise profile buffer asynchronously to disk writer thread
+                    // Push noise profile buffer asynchronously to disk writer thread.
+                    // Uses try_lock() to avoid blocking the real-time audio thread.
+                    // If the writer thread holds the lock (unlikely — only during
+                    // a brief buffer copy), the fingerprint write is deferred to next
+                    // learning cycle rather than risking priority inversion.
                     {
-                        let (lock, cvar, _, _, _) = &*plugin.write_state;
-                        let mut state = lock.lock().unwrap();
-                        state.write_buffer[0..BINS].copy_from_slice(&plugin.left.noise_profile);
-                        state.write_buffer[BINS..BINS * 2]
-                            .copy_from_slice(&plugin.right.noise_profile);
-                        state.write_pending = true;
-                        cvar.notify_one();
+                        let (lock, cvar, _) = &*plugin.write_state;
+                        if let Ok(mut state) = lock.try_lock() {
+                            state.write_buffer[0..BINS].copy_from_slice(&plugin.left.noise_profile);
+                            state.write_buffer[BINS..BINS * 2]
+                                .copy_from_slice(&plugin.right.noise_profile);
+                            state.write_pending = true;
+                            cvar.notify_one();
+                        }
                     }
 
-                    println!("[SVNR] Fingerprint learning completed. Saved to disk.");
+                    plugin.write_state.2.log_event.store(5, Ordering::Relaxed);
                 }
             }
         }
@@ -1359,10 +1390,10 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
         let cii = ((plugin.left.tkeo.cii + plugin.right.tkeo.cii) * 0.5 * 100.0).round() as u32;
         let mcra_active = plugin.left.mcra.initialized && plugin.right.mcra.initialized;
         let is_learning = plugin.is_learning;
-        let (_, _, atomic_cii, atomic_mcra, atomic_learning) = &*plugin.write_state;
-        atomic_cii.store(cii, Ordering::Relaxed);
-        atomic_mcra.store(mcra_active, Ordering::Relaxed);
-        atomic_learning.store(is_learning, Ordering::Relaxed);
+        let (_, _, shared) = &*plugin.write_state;
+        shared.cii.store(cii, Ordering::Relaxed);
+        shared.mcra_active.store(mcra_active, Ordering::Relaxed);
+        shared.learning.store(is_learning, Ordering::Relaxed);
     }
 }
 
@@ -1374,7 +1405,7 @@ extern "C" fn cleanup_svnr(instance: LADSPA_Handle) {
 
     // Shutdown file writer thread cleanly
     {
-        let (lock, cvar, _, _, _) = &*plugin.write_state;
+        let (lock, cvar, _) = &*plugin.write_state;
         let mut state = lock.lock().unwrap();
         state.thread_should_exit = true;
         cvar.notify_one();
