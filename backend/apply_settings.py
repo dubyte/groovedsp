@@ -139,9 +139,6 @@ def find_jack_client_name(name):
 
 
 def apply_jack_routing(mode):
-    client_0 = find_jack_client_name("DeCrackle")
-    client_2 = find_jack_client_name("DeBess")
-
     last_mode_file = "/tmp/groovedsp_last_mode"
     last_mode = None
     if os.path.exists(last_mode_file):
@@ -155,103 +152,22 @@ def apply_jack_routing(mode):
         # Avoid dropping JACK connections if we are just adjusting sliders
         return
 
-    print(f"Routing JACK client_0 (DeCrackle): {client_0}")
-    print(f"Routing JACK client_2 (DeBess): {client_2}")
-
     # Disconnect everything first to clear the graph
-    subprocess.run(
-        ["jack_disconnect", "system:capture_1", "system:playback_1"],
-        stderr=subprocess.DEVNULL,
-    )
-    subprocess.run(
-        ["jack_disconnect", "system:capture_2", "system:playback_2"],
-        stderr=subprocess.DEVNULL,
-    )
-
-    subprocess.run(
-        ["jack_disconnect", "system:capture_1", f"{client_0}:input_1"],
-        stderr=subprocess.DEVNULL,
-    )
-    subprocess.run(
-        ["jack_disconnect", "system:capture_2", f"{client_0}:input_2"],
-        stderr=subprocess.DEVNULL,
-    )
-
-    subprocess.run(
-        ["jack_disconnect", f"{client_0}:output_1", f"{client_2}:input_1"],
-        stderr=subprocess.DEVNULL,
-    )
-    subprocess.run(
-        ["jack_disconnect", f"{client_0}:output_2", f"{client_2}:input_2"],
-        stderr=subprocess.DEVNULL,
-    )
-
-    subprocess.run(
-        ["jack_disconnect", "system:capture_1", f"{client_2}:input_1"],
-        stderr=subprocess.DEVNULL,
-    )
-    subprocess.run(
-        ["jack_disconnect", "system:capture_2", f"{client_2}:input_2"],
-        stderr=subprocess.DEVNULL,
-    )
-
-    subprocess.run(
-        ["jack_disconnect", f"{client_2}:output_1", "system:playback_1"],
-        stderr=subprocess.DEVNULL,
-    )
-    subprocess.run(
-        ["jack_disconnect", f"{client_2}:output_2", "system:playback_2"],
-        stderr=subprocess.DEVNULL,
-    )
-
-
-
-    subprocess.run(
-        ["jack_disconnect", f"{client_0}:output_1", "system:playback_1"],
-        stderr=subprocess.DEVNULL,
-    )
-    subprocess.run(
-        ["jack_disconnect", f"{client_0}:output_2", "system:playback_2"],
-        stderr=subprocess.DEVNULL,
-    )
-    subprocess.run(
-        ["jack_disconnect", f"{client_0}:output_1", "SVNR:Input Left"],
-        stderr=subprocess.DEVNULL,
-    )
-    subprocess.run(
-        ["jack_disconnect", f"{client_0}:output_2", "SVNR:Input Right"],
-        stderr=subprocess.DEVNULL,
-    )
-
-    subprocess.run(
-        ["jack_disconnect", "system:capture_1", "SVNR:Input Left"],
-        stderr=subprocess.DEVNULL,
-    )
-    subprocess.run(
-        ["jack_disconnect", "system:capture_2", "SVNR:Input Right"],
-        stderr=subprocess.DEVNULL,
-    )
-    subprocess.run(
-        ["jack_disconnect", "SVNR:Output Left", "system:playback_1"],
-        stderr=subprocess.DEVNULL,
-    )
-    subprocess.run(
-        ["jack_disconnect", "SVNR:Output Right", "system:playback_2"],
-        stderr=subprocess.DEVNULL,
-    )
+    subprocess.run(["jack_disconnect", "system:capture_1", "system:playback_1"], stderr=subprocess.DEVNULL)
+    subprocess.run(["jack_disconnect", "system:capture_2", "system:playback_2"], stderr=subprocess.DEVNULL)
+    subprocess.run(["jack_disconnect", "system:capture_1", "SVNR:Input Left"], stderr=subprocess.DEVNULL)
+    subprocess.run(["jack_disconnect", "system:capture_2", "SVNR:Input Right"], stderr=subprocess.DEVNULL)
+    subprocess.run(["jack_disconnect", "SVNR:Output Left", "system:playback_1"], stderr=subprocess.DEVNULL)
+    subprocess.run(["jack_disconnect", "SVNR:Output Right", "system:playback_2"], stderr=subprocess.DEVNULL)
 
     if mode == "pass-through":
         # Direct connection (dry bypass)
         subprocess.run(["jack_connect", "system:capture_1", "system:playback_1"])
         subprocess.run(["jack_connect", "system:capture_2", "system:playback_2"])
     else:
-        # Serial chaining: capture -> Stage 1a (DeCrackle) -> Stage 1b (DeBess) -> Stage 2 (SVNR) -> playback
-        subprocess.run(["jack_connect", "system:capture_1", f"{client_0}:input_1"])
-        subprocess.run(["jack_connect", "system:capture_2", f"{client_0}:input_2"])
-        subprocess.run(["jack_connect", f"{client_0}:output_1", f"{client_2}:input_1"])
-        subprocess.run(["jack_connect", f"{client_0}:output_2", f"{client_2}:input_2"])
-        subprocess.run(["jack_connect", f"{client_2}:output_1", "SVNR:Input Left"])
-        subprocess.run(["jack_connect", f"{client_2}:output_2", "SVNR:Input Right"])
+        # Single Plugin: capture -> SVNR -> playback
+        subprocess.run(["jack_connect", "system:capture_1", "SVNR:Input Left"])
+        subprocess.run(["jack_connect", "system:capture_2", "SVNR:Input Right"])
         subprocess.run(["jack_connect", "SVNR:Output Left", "system:playback_1"])
         subprocess.run(["jack_connect", "SVNR:Output Right", "system:playback_2"])
 
@@ -321,26 +237,7 @@ def main():
         dry_wet_val = 0.0
     else:
         dry_wet_val = pmap["decrackle_drywet"]
-    send_plugin_param(osc_port, vst0_path, "DeCrackle.so", "dry_wet", dry_wet_val)
-    print(f"Applied DeCrackle parameters: threshold={decrackle_threshold:.2f}, dry_wet={dry_wet_val}")
-
-    # 6. Map restoration_level to DeBess (Index 2)
-    # If mode is pass-through, we bypass DeBess by setting Intensity and Sense to 0.0.
-    if mode == "pass-through":
-        debess_intensity = 0.0
-        debess_sense = 0.0
-    else:
-        debess_intensity = level_pct * pmap["debess_intense_mul"]
-        debess_sense = level_pct * pmap["debess_sense_mul"]
-
-    send_plugin_param(osc_port, vst2_path, "DeBess.so", "intense", debess_intensity)
-    send_plugin_param(osc_port, vst2_path, "DeBess.so", "sharp", 0.5)
-    send_plugin_param(osc_port, vst2_path, "DeBess.so", "depth", 0.5)
-    send_plugin_param(osc_port, vst2_path, "DeBess.so", "filter", 0.5)
-    send_plugin_param(osc_port, vst2_path, "DeBess.so", "sense", debess_sense)
-    print(f"Applied DeBess parameters: Intense={debess_intensity:.2f}, Sense={debess_sense:.2f}")
-
-    # 7. Map restoration_level to SVNR (Index 1)
+    # 7. Map restoration_level to SVNR (Index 0)
     # If a learn cycle is in progress, bypass MUST be 0.0 so the DSP loop runs
     if svnr_learn > 0.0:
         effective_svnr_bypass = 0.0

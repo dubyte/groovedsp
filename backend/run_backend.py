@@ -58,16 +58,7 @@ def main():
         print("Error: Failed to initialize JACK engine")
         sys.exit(1)
 
-    # Always load DeCrackle at index 0 (Stage 1a: pops and clicks)
-    decrackle_path = os.path.join(VST_DIR, "DeCrackle.so")
-    print(f"Loading base DeCrackle VST plugin at index 0 from {decrackle_path}")
-    if not host.add_plugin(BINARY_NATIVE, PLUGIN_VST2, decrackle_path, "DeCrackle", "DeCrackle", 0, None, 0):
-        print("Error: Failed to add base DeCrackle VST plugin")
-        host.engine_close()
-        sys.exit(1)
-    host.set_active(0, True)
-
-    # Always load SVNR LADSPA plugin (Stage 2: noise reduction) at index 1
+    # Stage 1: SVNR LADSPA plugin (unified processing)
     svnr_path = os.path.join(HOME_DIR, ".ladspa/svnr.so")
     if not os.path.exists(svnr_path):
         svnr_path = "/usr/lib/ladspa/svnr.so"
@@ -77,16 +68,9 @@ def main():
         print("Error: Failed to add SVNR LADSPA plugin. Exiting...")
         host.engine_close()
         sys.exit(1)
-    host.set_active(1, True)
+    host.set_active(0, True)
 
-    # Always load DeBess at index 2 (Stage 1b: sibilance and micro-clicks)
-    debess_path = os.path.join(VST_DIR, "DeBess.so")
-    print(f"Loading DeBess VST plugin at index 2 from {debess_path}")
-    if not host.add_plugin(BINARY_NATIVE, PLUGIN_VST2, debess_path, "DeBess", "DeBess", 2, None, 0):
-        print("Error: Failed to add DeBess VST plugin at index 2")
-        host.engine_close()
-        sys.exit(1)
-    host.set_active(2, True)
+
 
     # Idle a bit to allow ports to register and OSC server to start
     for _ in range(10):
