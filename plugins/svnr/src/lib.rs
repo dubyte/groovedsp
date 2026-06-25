@@ -330,6 +330,7 @@ fn apply_bin_gain(
     gain_smooth: &mut f32,
     alpha: f32,
     floor_val: f32,
+    is_repaired: bool,
 ) -> (f32, f32) {
     if noise_val <= 0.0 {
         *prev_clean_mag = mag;
@@ -359,7 +360,8 @@ fn apply_bin_gain(
     *prev_clean_mag = clean_mag;
 
     let target_gain = clean_mag / mag.max(1e-6);
-    *gain_smooth = 0.7 * *gain_smooth + 0.3 * target_gain;
+    let alpha_gain = if is_repaired { 0.1 } else { 0.7 };
+    *gain_smooth = alpha_gain * *gain_smooth + (1.0 - alpha_gain) * target_gain;
 
     (fft_re * *gain_smooth, fft_im * *gain_smooth)
 }
@@ -1053,6 +1055,9 @@ fn process_stereo(
         fft_forward.process(&mut plugin.left.fft_in);
         fft_forward.process(&mut plugin.right.fft_in);
 
+        let has_repair_l = plugin.left.repaired.iter().any(|&r| r);
+        let has_repair_r = plugin.right.repaired.iter().any(|&r| r);
+
         // 2. Magnitude extraction
         for i in 0..BINS {
             plugin.left.mag[i] = plugin.left.fft_in[i].norm();
@@ -1195,6 +1200,7 @@ fn process_stereo(
                     &mut plugin.left.gain_smooth[i],
                     alpha_l,
                     floor_val,
+                    has_repair_l,
                 );
 
                 // --- RIGHT CHANNEL ---
@@ -1215,6 +1221,7 @@ fn process_stereo(
                     &mut plugin.right.gain_smooth[i],
                     alpha_r,
                     floor_val,
+                    has_repair_r,
                 );
             }
 
