@@ -364,6 +364,54 @@ fn apply_bin_gain(
     (fft_re * *gain_smooth, fft_im * *gain_smooth)
 }
 
+#[inline]
+fn apply_tkeo_repair(
+    block: &mut [f32; HOP_SIZE],
+    repaired: &mut [bool],
+    click_sense: f32,
+    crackle_sense: f32,
+) {
+    if click_sense <= 0.0 && crackle_sense <= 0.0 {
+        repaired.fill(false);
+        return;
+    }
+    
+    let click_threshold = if click_sense > 0.0 { 20.0 * (1.0 - click_sense).max(0.01) } else { f32::MAX };
+    let crackle_threshold = if crackle_sense > 0.0 { 5.0 * (1.0 - crackle_sense).max(0.01) } else { f32::MAX };
+
+    repaired.fill(false);
+    let mut rms_acc = 0.0;
+    let mut clean_count = 0.0;
+
+    let mut tkeo = [0.0; HOP_SIZE];
+    for n in 1..HOP_SIZE - 1 {
+        tkeo[n] = block[n] * block[n] - block[n - 1] * block[n + 1];
+    }
+
+    for n in 1..HOP_SIZE - 1 {
+        let current_rms = if clean_count > 0.0 { f32::sqrt(rms_acc / clean_count).max(1e-5) } else { 1e-5 };
+        
+        if tkeo[n] > click_threshold * current_rms {
+            repaired[n] = true;
+            let p0 = if n >= 2 { block[n - 2] } else { block[0] };
+            let p1 = block[n - 1];
+            let p2 = block[n + 1];
+            let p3 = if n + 2 < HOP_SIZE { block[n + 2] } else { block[HOP_SIZE - 1] };
+            block[n] = (-p0 + 9.0 * p1 + 9.0 * p2 - p3) / 16.0;
+        } else if tkeo[n] > crackle_threshold * current_rms {
+            let a = block[n - 1];
+            let b = block[n];
+            let c = block[n + 1];
+            let min = a.min(b).min(c);
+            let max = a.max(b).max(c);
+            block[n] = a + b + c - min - max;
+        } else {
+            rms_acc = 0.99 * rms_acc + 0.01 * (block[n] * block[n]);
+            clean_count = 0.99 * clean_count + 0.01;
+        }
+    }
+}
+
 // ============================================================================
 // Path Helper Functions (Dynamic XDG Compliance)
 // Ensures files are created and stored inside ~/.config/groovedsp
@@ -973,13 +1021,18 @@ fn process_stereo(
     plugin: &mut SvnrPlugin,
     fft_forward: &dyn rustfft::Fft<f32>,
     fft_inverse: &dyn rustfft::Fft<f32>,
-    input_block_l: &[f32; HOP_SIZE],
-    input_block_r: &[f32; HOP_SIZE],
+    input_block_l: &mut [f32; HOP_SIZE],
+    input_block_r: &mut [f32; HOP_SIZE],
     output_block_l: &mut [f32; HOP_SIZE],
     output_block_r: &mut [f32; HOP_SIZE],
     strength: f32,
     floor_val: f32,
+    click_sense: f32,
+    crackle_sense: f32,
 ) {
+    apply_tkeo_repair(input_block_l, &mut plugin.left.repaired, click_sense, crackle_sense);
+    apply_tkeo_repair(input_block_r, &mut plugin.right.repaired, click_sense, crackle_sense);
+
     // Stage input into FIFOs
     for i in 0..HOP_SIZE {
         plugin.left.input_fifo[plugin.left.fifo_fill + i] = input_block_l[i];
@@ -1450,17 +1503,21 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
 
             let mut out_block_l = [0.0; HOP_SIZE];
             let mut out_block_r = [0.0; HOP_SIZE];
+            let click_sense = unsafe { *plugin.port_click };
+            let crackle_sense = unsafe { *plugin.port_crackle };
 
             process_stereo(
                 plugin,
                 &*fft_fwd,
                 &*fft_inv,
-                &in_block_l,
-                &in_block_r,
+                &mut in_block_l,
+                &mut in_block_r,
                 &mut out_block_l,
                 &mut out_block_r,
                 strength,
                 floor_val,
+                click_sense,
+                crackle_sense,
             );
 
             for i in 0..HOP_SIZE {
