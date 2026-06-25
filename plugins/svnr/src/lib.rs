@@ -6,7 +6,8 @@
     clippy::manual_memcpy,
     clippy::needless_range_loop,
     clippy::manual_clamp,
-    clippy::excessive_precision
+    clippy::excessive_precision,
+    dead_code
 )]
 
 use rustfft::{FftPlanner, num_complex::Complex32};
@@ -30,10 +31,15 @@ const SVNR_BYPASS: usize = 4;
 const SVNR_LEARN: usize = 5;
 const SVNR_STRENGTH: usize = 6;
 const SVNR_FLOOR: usize = 7;
+const SVNR_CLICK: usize = 8;
+const SVNR_CRACKLE: usize = 9;
+const SVNR_GAIN: usize = 10;
+const SVNR_ADAPT: usize = 11;
 
 const FFT_SIZE: usize = 1024;
 const HOP_SIZE: usize = 512;
 const BINS: usize = FFT_SIZE / 2 + 1; // 513 frequency bins (DC to Nyquist)
+const FINGERPRINT_VERSION: u32 = 2;
 
 // ============================================================================
 // MCRA (Minima Controlled Recursive Averaging) Constants
@@ -370,6 +376,7 @@ const LADSPA_HINT_TOGGLED: LADSPA_PortRangeHintDescriptor = 0x4;
 const LADSPA_HINT_DEFAULT_0: LADSPA_PortRangeHintDescriptor = 0x200;
 const LADSPA_HINT_DEFAULT_1: LADSPA_PortRangeHintDescriptor = 0x240;
 const LADSPA_HINT_DEFAULT_LOW: LADSPA_PortRangeHintDescriptor = 0x140;
+const LADSPA_HINT_DEFAULT_MIDDLE: LADSPA_PortRangeHintDescriptor = 0x180;
 
 #[repr(C)]
 pub struct LADSPA_PortRangeHint {
@@ -441,6 +448,7 @@ struct ChannelState {
     mcra: McraState,
     fft_in: Vec<Complex32>,
     mag: Vec<f32>,
+    pub repaired: Vec<bool>,
 }
 
 impl ChannelState {
@@ -464,6 +472,7 @@ impl ChannelState {
             mcra: McraState::new(),
             fft_in: vec![Complex32::new(0.0, 0.0); FFT_SIZE],
             mag: vec![0.0; BINS],
+            repaired: vec![false; HOP_SIZE],
         }
     }
 }
@@ -556,6 +565,10 @@ struct SvnrPlugin {
     port_learn: *mut f32,
     port_strength: *const f32,
     port_floor: *const f32,
+    port_click: *const f32,
+    port_crackle: *const f32,
+    port_gain: *const f32,
+    port_adapt: *const f32,
 
     window: Vec<f32>,
     learn_accum_l: Vec<f32>,
@@ -585,7 +598,7 @@ struct SvnrPlugin {
 
 static DESCRIPTOR: OnceLock<LADSPA_Descriptor> = OnceLock::new();
 
-static PORT_DESCRIPTORS: [LADSPA_PortDescriptor; 8] = [
+static PORT_DESCRIPTORS: [LADSPA_PortDescriptor; 12] = [
     LADSPA_PORT_INPUT | LADSPA_PORT_AUDIO,   // L_IN
     LADSPA_PORT_INPUT | LADSPA_PORT_AUDIO,   // R_IN
     LADSPA_PORT_OUTPUT | LADSPA_PORT_AUDIO,  // L_OUT
@@ -594,9 +607,13 @@ static PORT_DESCRIPTORS: [LADSPA_PortDescriptor; 8] = [
     LADSPA_PORT_INPUT | LADSPA_PORT_OUTPUT | LADSPA_PORT_CONTROL, // LEARN
     LADSPA_PORT_INPUT | LADSPA_PORT_CONTROL, // STRENGTH
     LADSPA_PORT_INPUT | LADSPA_PORT_CONTROL, // FLOOR
+    LADSPA_PORT_INPUT | LADSPA_PORT_CONTROL, // CLICK
+    LADSPA_PORT_INPUT | LADSPA_PORT_CONTROL, // CRACKLE
+    LADSPA_PORT_INPUT | LADSPA_PORT_CONTROL, // GAIN
+    LADSPA_PORT_INPUT | LADSPA_PORT_CONTROL, // ADAPT
 ];
 
-struct PortNamesWrapper([*const c_char; 8]);
+struct PortNamesWrapper([*const c_char; 12]);
 unsafe impl Sync for PortNamesWrapper {}
 
 static PORT_NAMES: PortNamesWrapper = PortNamesWrapper([
@@ -608,9 +625,13 @@ static PORT_NAMES: PortNamesWrapper = PortNamesWrapper([
     c"Learn".as_ptr(),
     c"Strength".as_ptr(),
     c"Floor".as_ptr(),
+    c"Click Sensitivity".as_ptr(),
+    c"Crackle Suppression".as_ptr(),
+    c"Output Gain".as_ptr(),
+    c"Noise Adapt Rate".as_ptr(),
 ]);
 
-static PORT_RANGE_HINTS: [LADSPA_PortRangeHint; 8] = [
+static PORT_RANGE_HINTS: [LADSPA_PortRangeHint; 12] = [
     LADSPA_PortRangeHint {
         hint_descriptor: 0,
         lower_bound: 0.0,
@@ -655,6 +676,34 @@ static PORT_RANGE_HINTS: [LADSPA_PortRangeHint; 8] = [
         lower_bound: 0.001,
         upper_bound: 0.50,
     },
+    LADSPA_PortRangeHint {
+        hint_descriptor: LADSPA_HINT_BOUNDED_BELOW
+            | LADSPA_HINT_BOUNDED_ABOVE
+            | LADSPA_HINT_DEFAULT_MIDDLE,
+        lower_bound: 0.0,
+        upper_bound: 1.0,
+    },
+    LADSPA_PortRangeHint {
+        hint_descriptor: LADSPA_HINT_BOUNDED_BELOW
+            | LADSPA_HINT_BOUNDED_ABOVE
+            | LADSPA_HINT_DEFAULT_MIDDLE,
+        lower_bound: 0.0,
+        upper_bound: 1.0,
+    },
+    LADSPA_PortRangeHint {
+        hint_descriptor: LADSPA_HINT_BOUNDED_BELOW
+            | LADSPA_HINT_BOUNDED_ABOVE
+            | LADSPA_HINT_DEFAULT_0,
+        lower_bound: -6.0,
+        upper_bound: 6.0,
+    },
+    LADSPA_PortRangeHint {
+        hint_descriptor: LADSPA_HINT_BOUNDED_BELOW
+            | LADSPA_HINT_BOUNDED_ABOVE
+            | LADSPA_HINT_DEFAULT_MIDDLE,
+        lower_bound: 0.0,
+        upper_bound: 1.0,
+    },
 ];
 
 extern "C" fn instantiate_svnr(
@@ -678,19 +727,39 @@ extern "C" fn instantiate_svnr(
     // Attempt to restore noise fingerprint baseline from XDG config directory
     if let Ok(mut f) = File::open(get_fingerprint_path()) {
         if let Ok(metadata) = f.metadata() {
-            if metadata.len() == (BINS * 2 * 4) as u64 {
-                let mut temp = vec![0.0; BINS * 2];
-                let bytes: &mut [u8] = unsafe {
-                    slice::from_raw_parts_mut(temp.as_mut_ptr() as *mut u8, temp.len() * 4)
-                };
-                if f.read_exact(bytes).is_ok() {
-                    left.noise_profile.copy_from_slice(&temp[0..BINS]);
-                    right.noise_profile.copy_from_slice(&temp[BINS..BINS * 2]);
-                    left.profile_loaded = true;
-                    right.profile_loaded = true;
-                    left.mcra.seed_from_profile(&left.noise_profile);
-                    right.mcra.seed_from_profile(&right.noise_profile);
-                    println!("[SVNR] Restored saved noise fingerprint successfully.");
+            let len = metadata.len();
+            if len == (BINS * 2 * 4 + 4) as u64 || len == (BINS * 2 * 4) as u64 {
+                let is_v2 = len == (BINS * 2 * 4 + 4) as u64;
+                let mut valid = true;
+                
+                if is_v2 {
+                    let mut version_bytes = [0u8; 4];
+                    if f.read_exact(&mut version_bytes).is_ok() {
+                        let version = u32::from_le_bytes(version_bytes);
+                        if version != FINGERPRINT_VERSION {
+                            valid = false;
+                        }
+                    } else {
+                        valid = false;
+                    }
+                }
+
+                if valid {
+                    let mut temp = vec![0.0; BINS * 2];
+                    let bytes: &mut [u8] = unsafe {
+                        slice::from_raw_parts_mut(temp.as_mut_ptr() as *mut u8, temp.len() * 4)
+                    };
+                    if f.read_exact(bytes).is_ok() {
+                        left.noise_profile.copy_from_slice(&temp[0..BINS]);
+                        right.noise_profile.copy_from_slice(&temp[BINS..BINS * 2]);
+                        left.profile_loaded = true;
+                        right.profile_loaded = true;
+                        left.mcra.seed_from_profile(&left.noise_profile);
+                        right.mcra.seed_from_profile(&right.noise_profile);
+                        println!("[SVNR] Restored saved noise fingerprint successfully.");
+                    }
+                } else {
+                    println!("[SVNR] Invalid fingerprint version. Ignoring.");
                 }
             } else {
                 println!("[SVNR] Saved fingerprint size mismatch. Ignoring.");
@@ -749,6 +818,7 @@ extern "C" fn instantiate_svnr(
             if let Some(buf) = &temp_buffer {
                 let f_path = get_fingerprint_path();
                 if let Ok(mut f) = File::create(&f_path) {
+                    let _ = f.write_all(&FINGERPRINT_VERSION.to_le_bytes());
                     let bytes: &[u8] =
                         unsafe { slice::from_raw_parts(buf.as_ptr() as *const u8, buf.len() * 4) };
                     if f.write_all(bytes).is_ok() {
@@ -812,6 +882,10 @@ extern "C" fn instantiate_svnr(
         port_learn: std::ptr::null_mut(),
         port_strength: std::ptr::null(),
         port_floor: std::ptr::null(),
+        port_click: std::ptr::null(),
+        port_crackle: std::ptr::null(),
+        port_gain: std::ptr::null(),
+        port_adapt: std::ptr::null(),
         window,
         learn_accum_l: vec![0.0; BINS],
         learn_accum_r: vec![0.0; BINS],
@@ -850,6 +924,10 @@ extern "C" fn connect_port_svnr(
         SVNR_LEARN => plugin.port_learn = data_location,
         SVNR_STRENGTH => plugin.port_strength = data_location as *const f32,
         SVNR_FLOOR => plugin.port_floor = data_location as *const f32,
+        SVNR_CLICK => plugin.port_click = data_location as *const f32,
+        SVNR_CRACKLE => plugin.port_crackle = data_location as *const f32,
+        SVNR_GAIN => plugin.port_gain = data_location as *const f32,
+        SVNR_ADAPT => plugin.port_adapt = data_location as *const f32,
         _ => {}
     }
 }
@@ -1483,7 +1561,7 @@ pub extern "C" fn ladspa_descriptor(index: libc::c_ulong) -> *const LADSPA_Descr
         name: c"Surface Vinyl Noise Reduction (SVNR)".as_ptr(),
         maker: c"Groove DSP Team".as_ptr(),
         copyright: c"Copyright (c) 2026, GPLv3".as_ptr(),
-        port_count: 8,
+        port_count: 12,
         port_descriptors: PORT_DESCRIPTORS.as_ptr(),
         port_names: PORT_NAMES.0.as_ptr(),
         port_range_hints: PORT_RANGE_HINTS.as_ptr(),

@@ -144,9 +144,9 @@ def main():
                     print(f"[STATUS] VST parameters: Error reading params: {e}")
 
                 try:
-                    svnr_params = [host.get_current_parameter_value(1, i) for i in range(4)]
+                    svnr_params = [host.get_current_parameter_value(1, i) for i in range(8)]
                     print(
-                        f"[STATUS] SVNR parameters (Bypass, Learn, Strength, Floor): {', '.join([f'{p:.2f}' for p in svnr_params])}"
+                        f"[STATUS] SVNR parameters (Bypass, Learn, Strength, Floor, Click, Crackle, Gain, Adapt): {', '.join([f'{p:.2f}' for p in svnr_params])}"
                     )
                 except Exception as e:
                     print(f"[STATUS] SVNR parameters: Error reading params: {e}")
