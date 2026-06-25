@@ -262,10 +262,10 @@ def create_param_endpoint(param_name, min_val, max_val):
     return set_param
 
 
-app.add_url_rule("/set_svnr_click", view_func=create_param_endpoint("svnr_click", 0.0, 1.0), methods=["POST"])
-app.add_url_rule("/set_svnr_crackle", view_func=create_param_endpoint("svnr_crackle", 0.0, 1.0), methods=["POST"])
-app.add_url_rule("/set_svnr_gain", view_func=create_param_endpoint("svnr_gain", -12.0, 12.0), methods=["POST"])
-app.add_url_rule("/set_svnr_adapt", view_func=create_param_endpoint("svnr_adapt", 0.0, 1.0), methods=["POST"])
+app.add_url_rule("/set_svnr_click", endpoint="set_svnr_click", view_func=create_param_endpoint("svnr_click", 0.0, 1.0), methods=["POST"])
+app.add_url_rule("/set_svnr_crackle", endpoint="set_svnr_crackle", view_func=create_param_endpoint("svnr_crackle", 0.0, 1.0), methods=["POST"])
+app.add_url_rule("/set_svnr_gain", endpoint="set_svnr_gain", view_func=create_param_endpoint("svnr_gain", -12.0, 12.0), methods=["POST"])
+app.add_url_rule("/set_svnr_adapt", endpoint="set_svnr_adapt", view_func=create_param_endpoint("svnr_adapt", 0.0, 1.0), methods=["POST"])
 
 
 @app.route("/set_profile", methods=["POST"])
