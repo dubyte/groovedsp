@@ -181,9 +181,7 @@ def main():
             print(f"Error reading dynamic OSC config: {e}")
 
     # 4. Construct OSC paths
-    vst0_path = f"/{osc_client}/0/set_parameter_value"
-    svnr_path = f"/{osc_client}/1/set_parameter_value"
-    vst2_path = f"/{osc_client}/2/set_parameter_value"
+    svnr_path = f"/{osc_client}/0/set_parameter_value"
 
     cartridge_peak = float(config.get("cartridge_peak", 1.0))
 

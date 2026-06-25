@@ -120,15 +120,7 @@ def main():
             now = time.time()
             if now - last_print_time >= 5.0:
                 try:
-                    params_0 = [host.get_current_parameter_value(0, i) for i in range(5)]
-                    params_2 = [host.get_current_parameter_value(2, i) for i in range(5)]
-                    print(f"[STATUS] DeCrackle VST parameters: {', '.join([f'{p:.2f}' for p in params_0])}")
-                    print(f"[STATUS] DeBess VST parameters: {', '.join([f'{p:.2f}' for p in params_2])}")
-                except Exception as e:
-                    print(f"[STATUS] VST parameters: Error reading params: {e}")
-
-                try:
-                    svnr_params = [host.get_current_parameter_value(1, i) for i in range(8)]
+                    svnr_params = [host.get_current_parameter_value(0, i) for i in range(8)]
                     print(
                         f"[STATUS] SVNR parameters (Bypass, Learn, Strength, Floor, Click, Crackle, Gain, Adapt): {', '.join([f'{p:.2f}' for p in svnr_params])}"
                     )
@@ -139,7 +131,7 @@ def main():
             # Check if SVNR is done learning (param 1 is SVNR_LEARN)
             if now - last_learn_check_time >= 1.0:
                 try:
-                    learn_val = host.get_current_parameter_value(1, 1)
+                    learn_val = host.get_current_parameter_value(0, 1)
                     if learn_val < 0.5:
                         config = read_config()
                         if float(config.get("svnr_learn", 0.0)) >= 0.5:
