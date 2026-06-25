@@ -52,7 +52,6 @@ Triggers: push to `main` or `feature/**`, PRs to `main`.
 
 Agents must **not** assume these exist in the workspace:
 - **Carla Standalone C++ host** — must be cloned and compiled separately (`~/Downloads/builds/Carla`); `run_backend.py` loads `/usr/local/lib/carla/libcarla_standalone2.so` via ctypes
-- **Airwindows VST2 plugins** — `DeCrackle.so` and `DeBess.so` must be placed in `~/.vst/`
 - **JACK2 audio server** — system dependency; pipeline fails hard without it
 - **HiFiBerry DAC2 ADC Pro HAT** — hardware-specific; `run.sh` polls `aplay -l` for `hifiberry|sndrpihifiberry`
 
@@ -61,14 +60,14 @@ Agents must **not** assume these exist in the workspace:
 | File | Role |
 |:---|:---|
 | `run.sh` | Main orchestrator: waits for HiFiBerry card, configures ALSA mixer, starts JACK, launches `run_backend.py`, applies settings, monitors health, auto-restarts on failure |
-| `backend/run_backend.py` | Carla host via ctypes: loads DeCrackle (VST2, index 0), SVNR (LADSPA, index 1), DeBess (VST2, index 2); starts OSC server; writes `osc_info.json` |
+| `backend/run_backend.py` | Carla host via ctypes: loads SVNR (LADSPA, index 0); starts OSC server; writes `osc_info.json` |
 | `backend/apply_settings.py` | Reads `config.json`, dynamically re-routes JACK connections and sends OSC parameters **without stopping audio** |
 | `backend/run_web.py` | Flask entry point; imports `app` from `backend/app/__init__.py` |
 | `backend/app/routes.py` | HTTP routes: `/set_mode`, `/set_restoration_level`, `/learn_noise`, `/reset_defaults`, `/restart`, `/status` |
 
 **Processing modes:** `decrackle` (full chain), `pass-through` (ADC→DAC bypass).
 
-**Signal chain:** `system:capture` → DeCrackle → DeBess → SVNR → `system:playback`
+**Signal chain:** `system:capture` → SVNR → `system:playback`
 
 ## Configuration & State (XDG-Compliant)
 
@@ -95,7 +94,7 @@ Python code must use `os.path.expanduser("~/.config/groovedsp")`, not repo-local
 - `config.txt` overlays **disable onboard and HDMI audio**; enable `hifiberry-dacplusadcpro`
 - `force_eeprom_read=0` required for Pi 5 I2S master/slave fix
 - JACK runs at **48kHz, 128-sample buffer, 2 periods**
-- `run.sh` sets PGA input gain to **-12dB** to keep ADC levels in DeCrackle's active range
+- `run.sh` sets PGA input gain to **-12dB** to keep ADC levels in the native SVNR algorithm's active range (~-18 to -12 dBFS RMS)
 - Real-time scheduling drop-in (`systemd/groovedsp.service.d/realtime.conf`): `LimitRTPRIO=95`, `LimitMEMLOCK=infinity`, `LimitNICE=-20`
 
 ## Rust Plugin Notes

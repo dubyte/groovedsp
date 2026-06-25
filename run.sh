@@ -11,13 +11,7 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &> /dev/null && pwd)
 CONFIG_DIR="$HOME/.config/groovedsp"
 CONFIG_PATH="$CONFIG_DIR/config.json"
 
-if [ -f "$CONFIG_PATH" ]; then
-    PLUGIN_FILE=$(python3 -c "import json; print(json.load(open('$CONFIG_PATH')).get('plugin', 'DeCrackle.so'))" 2>/dev/null || echo "DeCrackle.so")
-else
-    PLUGIN_FILE="DeCrackle.so"
-fi
-PLUGIN_NAME="${PLUGIN_FILE%.so}"
-PLUGIN_PATH="$HOME/.vst/$PLUGIN_FILE"
+PLUGIN_NAME="SVNR"
 CARLA_SINGLE="/usr/local/bin/carla-single"
 SAMPLE_RATE=48000
 BUFFER=128
@@ -27,7 +21,7 @@ PERIODS=2
 cleanup() {
     echo "Cleaning up audio pipeline..."
     kill $PLUGIN_PID $JACK_PID 2>/dev/null || true
-    pkill -9 -f "$PLUGIN_FILE" 2>/dev/null || true
+    pkill -9 -f "svnr\.so" 2>/dev/null || true
     pkill -9 carla-bridge-native 2>/dev/null || true
     pkill -9 carla-single 2>/dev/null || true
     pkill -9 -f run_backend.py 2>/dev/null || true
@@ -43,10 +37,10 @@ while true; do
     done
     echo "Card found."
 
-    # Set PGA input gain to -12dB to keep ADC levels in DeCrackle's sweet spot.
-    # DeCrackle's click detector becomes dormant above -17.6 dBFS RMS due to
-    # its quadratic envelope tracker. The -12dB PGA attenuation ensures
-    # the digital signal stays in the active range (~-20 dBFS RMS).
+    # Set PGA input gain to -12dB to prevent ADC clipping.
+    # The native SVNR algorithm expects roughly -18 to -12 dBFS RMS
+    # so we pad the input slightly to ensure plenty of headroom
+    # before reaching the digital stage.
     echo "Setting PGA input gain to -12dB..."
     amixer -c 0 cset name='PGA Gain Left' 0 > /dev/null 2>&1 || true
     amixer -c 0 cset name='PGA Gain Right' 0 > /dev/null 2>&1 || true
@@ -74,13 +68,13 @@ while true; do
         continue
     fi
 
-    echo "Starting $PLUGIN_NAME VST2 plugin via run_backend.py..."
-    pkill -9 -f "$PLUGIN_FILE" 2>/dev/null || true
+    echo "Starting $PLUGIN_NAME LADSPA plugin via run_backend.py..."
+    pkill -9 -f "svnr\.so" 2>/dev/null || true
     pkill -9 carla-bridge-native 2>/dev/null || true
     pkill -9 carla-single 2>/dev/null || true
     pkill -9 -f run_backend.py 2>/dev/null || true
     
-    export VST_PATH="$HOME/.vst"
+
     python3 -u "$SCRIPT_DIR/backend/run_backend.py" &
     PLUGIN_PID=$!
     sleep 5

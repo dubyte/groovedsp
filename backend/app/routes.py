@@ -354,6 +354,10 @@ def reset_defaults():
         "restoration_level": 50.0,
         "restoration_profile": "full_restore",
         "svnr_learn": 0.0,
+        "svnr_click": 0.5,
+        "svnr_crackle": 0.5,
+        "svnr_gain": 0.0,
+        "svnr_adapt": 0.5,
     }
     write_config(DEFAULT_CONFIG)
     success = run_apply_settings()
@@ -393,8 +397,8 @@ def status():
             "restoration_level": config.get("restoration_level", 50.0),
             "restoration_profile": config.get("restoration_profile", "full_restore"),
             "svnr_learn": config.get("svnr_learn", 0.0),
-            "svnr_click": config.get("svnr_click", 0.55),
-            "svnr_crackle": config.get("svnr_crackle", 0.45),
+            "svnr_click": config.get("svnr_click", 0.5),
+            "svnr_crackle": config.get("svnr_crackle", 0.5),
             "svnr_gain": config.get("svnr_gain", 0.0),
             "svnr_adapt": config.get("svnr_adapt", 0.5),
             "cii": live["cii"],

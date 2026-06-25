@@ -6,46 +6,7 @@ import struct
 import subprocess
 import time
 
-# Plugin parameter schemas: maps semantic names to indices and defaults
-# This prevents parameter mismatch issues.
-PLUGIN_SCHEMAS = {
-    "DeCrackle.so": {
-        "filter": {"index": 0, "default": 0.4, "range": (0.0, 1.0)},
-        "window": {"index": 1, "default": 0.5, "range": (0.0, 1.0)},
-        "threshold": {"index": 2, "default": 0.5, "range": (0.0, 1.0)},
-        "surface": {"index": 3, "default": 0.25, "range": (0.0, 1.0)},
-        "dry_wet": {"index": 4, "default": 1.0, "range": (0.0, 1.0)},
-    },
-    "DeBess.so": {
-        "intense": {"index": 0, "default": 0.0, "range": (0.0, 1.0)},
-        "sharp": {"index": 1, "default": 0.5, "range": (0.0, 1.0)},
-        "depth": {"index": 2, "default": 0.5, "range": (0.0, 1.0)},
-        "filter": {"index": 3, "default": 0.5, "range": (0.0, 1.0)},
-        "sense": {"index": 4, "default": 0.0, "range": (0.0, 1.0)},
-    },
-}
 
-
-def send_plugin_param(port, path, plugin_name, param_name, value):
-    """Send an OSC parameter using the plugin schema. Validates index exists."""
-    schema = PLUGIN_SCHEMAS.get(plugin_name, {})
-    param = schema.get(param_name)
-    if param is None:
-        print(f"WARNING: Parameter '{param_name}' not found in schema for {plugin_name}")
-        return False
-    send_osc_message(port, path, "if", param["index"], value)
-    return True
-
-
-def send_plugin_default(port, path, plugin_name, param_name):
-    """Send the default value for a parameter from the schema."""
-    schema = PLUGIN_SCHEMAS.get(plugin_name, {})
-    param = schema.get(param_name)
-    if param is None:
-        print(f"WARNING: Parameter '{param_name}' not found in schema for {plugin_name}")
-        return False
-    send_osc_message(port, path, "if", param["index"], param["default"])
-    return True
 
 
 HOME_DIR = os.path.expanduser("~")
@@ -60,7 +21,7 @@ def read_config():
         with open(CONFIG_PATH, "r") as f:
             return json.load(f)
     except Exception:
-        return {"current_mode": "decrackle", "threshold": 0.5}
+        return {"current_mode": "decrackle"}
 
 
 def send_osc_message(port, address, types, *args):

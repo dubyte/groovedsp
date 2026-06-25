@@ -14,8 +14,6 @@ CONFIG_DIR = os.path.join(HOME_DIR, ".config/groovedsp")
 OSC_INFO_PATH = os.path.join(CONFIG_DIR, "osc_info.json")
 CONFIG_PATH = os.path.join(CONFIG_DIR, "config.json")
 
-VST_DIR = os.path.join(HOME_DIR, ".vst")
-
 
 def read_config():
     """Read the current configuration for plugin selection."""
@@ -23,7 +21,7 @@ def read_config():
         with open(CONFIG_PATH, "r") as f:
             return json.load(f)
     except Exception:
-        return {"plugin": "DeCrackle.so"}
+        return {"plugin": "SVNR.so"}
 
 
 shutdown_requested = False
@@ -53,7 +51,7 @@ def main():
     host = CarlaHostDLL("/usr/local/lib/carla/libcarla_standalone2.so", False)
 
     # Read configuration for plugin selection
-    engine_name = "DeCrackle"
+    engine_name = "GrooveDSP"
     if not host.engine_init("JACK", engine_name):
         print("Error: Failed to initialize JACK engine")
         sys.exit(1)
@@ -97,9 +95,9 @@ def main():
                     {
                         "port": port,
                         "client_name": client_name,
-                        "plugin": "DeCrackle.so",
-                        "plugin_name": "DeCrackle",
-                        "param_count": 5,
+                        "plugin": "SVNR.so",
+                        "plugin_name": "SVNR",
+                        "param_count": 8,
                     },
                     f,
                 )
