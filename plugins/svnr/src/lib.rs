@@ -382,8 +382,8 @@ fn apply_tkeo_repair(
     let crackle_threshold = if crackle_sense > 0.0 { 5.0 * (1.0 - crackle_sense).max(0.01) } else { f32::MAX };
 
     repaired.fill(false);
-    let mut rms_acc = 0.0;
-    let mut clean_count = 0.0;
+    let mut rms_acc = 0.0_f32;
+    let mut clean_count = 0.0_f32;
 
     let mut tkeo = [0.0; HOP_SIZE];
     for n in 1..HOP_SIZE - 1 {
@@ -391,16 +391,17 @@ fn apply_tkeo_repair(
     }
 
     for n in 1..HOP_SIZE - 1 {
-        let current_rms = if clean_count > 0.0 { f32::sqrt(rms_acc / clean_count).max(1e-5) } else { 1e-5 };
+        let current_variance = if clean_count > 0.0 { (rms_acc / clean_count).max(1e-9_f32) } else { 1e-9_f32 };
+        let tkeo_val = tkeo[n].abs();
         
-        if tkeo[n] > click_threshold * current_rms {
+        if tkeo_val > click_threshold * current_variance {
             repaired[n] = true;
             let p0 = if n >= 2 { block[n - 2] } else { block[0] };
             let p1 = block[n - 1];
             let p2 = block[n + 1];
             let p3 = if n + 2 < HOP_SIZE { block[n + 2] } else { block[HOP_SIZE - 1] };
             block[n] = (-p0 + 9.0 * p1 + 9.0 * p2 - p3) / 16.0;
-        } else if tkeo[n] > crackle_threshold * current_rms {
+        } else if tkeo_val > crackle_threshold * current_variance {
             let a = block[n - 1];
             let b = block[n];
             let c = block[n + 1];
