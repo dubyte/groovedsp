@@ -196,6 +196,7 @@ struct McraState {
     min_buf_b: Vec<f32>,
     min_counter: usize,
     initialized: bool,
+    xi_rough_prev: Vec<f32>,
 }
 
 impl McraState {
@@ -207,6 +208,7 @@ impl McraState {
             min_buf_b: vec![f32::MAX; BINS],
             min_counter: 0,
             initialized: false,
+            xi_rough_prev: vec![0.0; BINS],
         }
     }
 
@@ -257,19 +259,49 @@ impl McraState {
             return;
         }
 
-        // Apply presence indicator and calculate updated noise power per bin
+        // IMCRA Two-Pass SPP Computation
+        let mut p_rough = vec![0.0; BINS];
         for i in 0..BINS {
             let p_min = self.min_buf_a[i].min(self.min_buf_b[i]).max(1e-15);
-            let ratio = self.p_smooth[i] / p_min;
+            let power = magnitudes[i] * magnitudes[i];
+            
+            // Rough a posteriori SNR (relative to long-term minimum)
+            let gamma_rough = power / p_min;
+            
+            // Decision-directed a priori SNR for rough SPP
+            let xi_rough = 0.92 * self.xi_rough_prev[i] + 0.08 * (gamma_rough - 1.0).max(0.0);
+            self.xi_rough_prev[i] = xi_rough;
+            
+            // Rough speech presence probability
+            let v_rough = (xi_rough / (1.0 + xi_rough)) * gamma_rough;
+            p_rough[i] = 1.0 - (1.0 / (1.0 + xi_rough)) * (-v_rough).exp();
+            p_rough[i] = p_rough[i].clamp(0.0, 1.0);
+        }
+        
+        // Frequency smoothing of rough SPP -> refined SPP
+        let mut p_refined = vec![0.0; BINS];
+        for i in 0..BINS {
+            let mut sum = p_rough[i];
+            let mut count = 1.0;
+            if i > 0 {
+                sum += p_rough[i - 1];
+                count += 1.0;
+            }
+            if i < BINS - 1 {
+                sum += p_rough[i + 1];
+                count += 1.0;
+            }
+            p_refined[i] = sum / count;
+        }
 
-            // Indicator: 1.0 represents signal presence, 0.0 represents noise only
-            let presence = if ratio > MCRA_DELTA { 1.0_f32 } else { 0.0_f32 };
+        // Apply refined SPP to compute updated noise power per bin
+        for i in 0..BINS {
+            let spp = p_refined[i];
 
-            // Dynamic tracking freeze:
-            // When presence = 1.0 (music/speech active), alpha_d = MCRA_ALPHA_D_SLOW (1.0).
-            // Under alpha_d = 1.0, the noise estimate is frozen (1.0 * noise_est + 0.0 * power),
-            // preserving sustained notes. During silence, alpha_d drops to 0.85, updating the noise floor.
-            let alpha_d = MCRA_ALPHA_D_SLOW * presence + MCRA_ALPHA_D_FAST * (1.0 - presence);
+            // Dynamic tracking freeze (continuous SPP replaces binary decision)
+            // When spp = 1.0 (music/speech active), alpha_d = 0.996 (near freeze).
+            // During silence, spp = 0.0, alpha_d drops to 0.85, updating the noise floor fast.
+            let alpha_d = 0.996 * spp + 0.85 * (1.0 - spp);
 
             let power = magnitudes[i] * magnitudes[i];
             self.noise_est[i] = alpha_d * self.noise_est[i] + (1.0 - alpha_d) * power;
