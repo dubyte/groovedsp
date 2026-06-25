@@ -1400,19 +1400,19 @@
                 document.getElementById('slider-value').textContent = val + '%';
             }
             
-            if (status.svnr_click !== undefined) {
+            if (status.svnr_click !== undefined && !sliderDragging) {
                 document.getElementById('slider-click').value = status.svnr_click;
                 document.getElementById('val-click').textContent = status.svnr_click;
             }
-            if (status.svnr_crackle !== undefined) {
+            if (status.svnr_crackle !== undefined && !sliderDragging) {
                 document.getElementById('slider-crackle').value = status.svnr_crackle;
                 document.getElementById('val-crackle').textContent = status.svnr_crackle;
             }
-            if (status.svnr_gain !== undefined) {
+            if (status.svnr_gain !== undefined && !sliderDragging) {
                 document.getElementById('slider-gain').value = status.svnr_gain;
                 document.getElementById('val-gain').textContent = status.svnr_gain;
             }
-            if (status.svnr_adapt !== undefined) {
+            if (status.svnr_adapt !== undefined && !sliderDragging) {
                 document.getElementById('slider-adapt').value = status.svnr_adapt;
                 document.getElementById('val-adapt').textContent = status.svnr_adapt;
             }
@@ -1485,12 +1485,13 @@
             }
         }
 
-        // Set slider dragging flag to prevent jumpiness
-        const slider = document.getElementById('strength-slider');
-        slider.addEventListener('mousedown', () => { sliderDragging = true; });
-        slider.addEventListener('mouseup', () => { sliderDragging = false; });
-        slider.addEventListener('touchstart', () => { sliderDragging = true; });
-        slider.addEventListener('touchend', () => { sliderDragging = false; });
+        // Set slider dragging flag to prevent jumpiness for all sliders
+        document.querySelectorAll('input[type="range"]').forEach(slider => {
+            slider.addEventListener('mousedown', () => { sliderDragging = true; });
+            slider.addEventListener('mouseup', () => { sliderDragging = false; });
+            slider.addEventListener('touchstart', () => { sliderDragging = true; });
+            slider.addEventListener('touchend', () => { sliderDragging = false; });
+        });
 
         // Initialize status polling
         refreshStatus();
