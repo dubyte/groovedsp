@@ -350,10 +350,10 @@ def main():
     svnr_strength_scaled = level_pct * 10.0 * pmap["svnr_strength_mul"]
     svnr_floor = 0.02 * cartridge_peak
 
-    svnr_click = 0.5
-    svnr_crackle = 0.5
-    svnr_gain = 0.0
-    svnr_adapt = 0.5
+    svnr_click = float(config.get("svnr_click", 0.5))
+    svnr_crackle = float(config.get("svnr_crackle", 0.5))
+    svnr_gain = float(config.get("svnr_gain", 0.0))
+    svnr_adapt = float(config.get("svnr_adapt", 0.5))
 
     print(
         f"Sending SVNR settings: Bypass={effective_svnr_bypass}, Learn={svnr_learn}, Strength={svnr_strength_scaled:.2f}, Floor={svnr_floor}, Click={svnr_click}, Crackle={svnr_crackle}, Gain={svnr_gain}, Adapt={svnr_adapt}"

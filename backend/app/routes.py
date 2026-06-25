@@ -49,6 +49,10 @@ def read_config():
         "restoration_level": 50.0,
         "restoration_profile": "full_restore",
         "svnr_learn": 0.0,
+        "svnr_click": 0.5,
+        "svnr_crackle": 0.5,
+        "svnr_gain": 0.0,
+        "svnr_adapt": 0.5,
     }
 
 
@@ -173,6 +177,10 @@ def index():
         "restoration_level": config.get("restoration_level", 50.0),
         "restoration_profile": config.get("restoration_profile", "full_restore"),
         "svnr_learn": config.get("svnr_learn", 0.0),
+        "svnr_click": config.get("svnr_click", 0.5),
+        "svnr_crackle": config.get("svnr_crackle", 0.5),
+        "svnr_gain": config.get("svnr_gain", 0.0),
+        "svnr_adapt": config.get("svnr_adapt", 0.5),
         "cii": live["cii"],
         "mcra_active": live["mcra_active"],
         "is_learning_live": live["is_learning_live"],
@@ -232,6 +240,32 @@ def set_restoration_level():
             "message": "Restoration level updated instantly" if success else "Failed to apply settings",
         }
     )
+
+
+def create_param_endpoint(param_name, min_val, max_val):
+    def set_param():
+        data = request.get_json()
+        val = data.get("value", min_val + (max_val - min_val) / 2.0)
+        try:
+            val = float(val)
+            if not (min_val <= val <= max_val):
+                raise ValueError()
+        except ValueError:
+            return jsonify({"success": False, "message": f"{param_name} must be between {min_val} and {max_val}"}), 400
+
+        config = read_config()
+        config[param_name] = val
+        write_config(config)
+
+        success = run_apply_settings()
+        return jsonify({"success": success, "value": val, "message": f"{param_name} updated"})
+    return set_param
+
+
+app.add_url_rule("/set_svnr_click", view_func=create_param_endpoint("svnr_click", 0.0, 1.0), methods=["POST"])
+app.add_url_rule("/set_svnr_crackle", view_func=create_param_endpoint("svnr_crackle", 0.0, 1.0), methods=["POST"])
+app.add_url_rule("/set_svnr_gain", view_func=create_param_endpoint("svnr_gain", -12.0, 12.0), methods=["POST"])
+app.add_url_rule("/set_svnr_adapt", view_func=create_param_endpoint("svnr_adapt", 0.0, 1.0), methods=["POST"])
 
 
 @app.route("/set_profile", methods=["POST"])
