@@ -1485,6 +1485,21 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
             let _ = plugin.right.tkeo.process(val_r);
         }
     } else {
+        // Emit as many processed samples as the host requested
+        // We MUST pop from out_buf BEFORE pushing to in_buf to guarantee constant buffering latency
+        // of exactly HOP_SIZE, regardless of sample_count.
+        let out_count = sample_count
+            .min(plugin.out_buf_l.len())
+            .min(plugin.out_buf_r.len());
+        for i in 0..out_count {
+            out_l[i] = plugin.out_buf_l.pop().unwrap();
+            out_r[i] = plugin.out_buf_r.pop().unwrap();
+        }
+        for i in out_count..sample_count {
+            out_l[i] = 0.0;
+            out_r[i] = 0.0;
+        }
+
         // Accumulate raw input into ring buffers
         for i in 0..sample_count {
             plugin.in_buf_l.push(in_l[i]);
@@ -1610,18 +1625,7 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
             }
         }
 
-        // Emit as many processed samples as the host requested
-        let out_count = sample_count
-            .min(plugin.out_buf_l.len())
-            .min(plugin.out_buf_r.len());
-        for i in 0..out_count {
-            out_l[i] = plugin.out_buf_l.pop().unwrap();
-            out_r[i] = plugin.out_buf_r.pop().unwrap();
-        }
-        for i in out_count..sample_count {
-            out_l[i] = 0.0;
-            out_r[i] = 0.0;
-        }
+        // (out_buf popping was moved to the top of the processing block)
 
         // Keep bypass delay line fed with dry signal for seamless mode switches
         for i in 0..sample_count {
