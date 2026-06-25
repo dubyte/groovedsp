@@ -666,6 +666,10 @@ struct SvnrPlugin {
     signal_timer: f32,
     settle_timer: f32,
 
+    floor_min_a: f32,
+    floor_min_b: f32,
+    floor_timer: f32,
+
     fft_forward: Arc<dyn rustfft::Fft<f32>>,
     fft_inverse: Arc<dyn rustfft::Fft<f32>>,
 
@@ -979,6 +983,9 @@ extern "C" fn instantiate_svnr(
         silence_timer: 0.0,
         signal_timer: 0.0,
         settle_timer: 0.0,
+        floor_min_a: 1.0,
+        floor_min_b: 1.0,
+        floor_timer: 0.0,
         fft_forward,
         fft_inverse,
         status_write_counter: 0,
@@ -1406,6 +1413,25 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
     let learn_signal = unsafe { *plugin.port_learn >= 0.5 };
     let mut strength = unsafe { *plugin.port_strength };
     let mut floor_val = unsafe { *plugin.port_floor };
+
+    // 5-second minimum RMS tracking for adaptive noise floor
+    plugin.floor_timer += block_duration;
+    if block_rms > 0.0001 { // ignore perfect silence (ADC off)
+        if block_rms < plugin.floor_min_b {
+            plugin.floor_min_b = block_rms;
+        }
+    }
+    if plugin.floor_timer >= 2.5 {
+        plugin.floor_min_a = plugin.floor_min_b;
+        plugin.floor_min_b = block_rms.max(0.0001);
+        plugin.floor_timer = 0.0;
+    }
+
+    let adapt_sense = unsafe { *plugin.port_adapt };
+    if adapt_sense > 0.0 {
+        let tracked_min = plugin.floor_min_a.min(plugin.floor_min_b);
+        floor_val = floor_val * (1.0 - adapt_sense) + tracked_min * adapt_sense;
+    }
 
     if strength < 0.0 {
         strength = 0.0;
