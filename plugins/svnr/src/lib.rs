@@ -378,7 +378,7 @@ fn apply_tkeo_repair(
         return;
     }
     
-    let click_threshold = if click_sense > 0.0 { 20.0 * (1.0 - click_sense).max(0.01) } else { f32::MAX };
+    let click_threshold = if click_sense > 0.0 { 12.0 * (1.0 - click_sense).max(0.01) } else { f32::MAX };
     let crackle_threshold = if crackle_sense > 0.0 { 5.0 * (1.0 - crackle_sense).max(0.01) } else { f32::MAX };
 
     repaired.fill(false);
