@@ -385,13 +385,18 @@ fn apply_tkeo_repair(
     let mut rms_acc = 0.0_f32;
     let mut clean_count = 0.0_f32;
 
+    let mut hpf = [0.0; HOP_SIZE];
+    for n in 1..HOP_SIZE {
+        hpf[n] = block[n] - block[n - 1];
+    }
+
     let mut tkeo = [0.0; HOP_SIZE];
     for n in 1..HOP_SIZE - 1 {
-        tkeo[n] = block[n] * block[n] - block[n - 1] * block[n + 1];
+        tkeo[n] = hpf[n] * hpf[n] - hpf[n - 1] * hpf[n + 1];
     }
 
     for n in 1..HOP_SIZE - 1 {
-        let current_variance = if clean_count > 0.0 { (rms_acc / clean_count).max(1e-9_f32) } else { 1e-9_f32 };
+        let current_variance = if clean_count > 0.0 { (rms_acc / clean_count).max(1e-12_f32) } else { 1e-12_f32 };
         let tkeo_val = tkeo[n].abs();
         
         if tkeo_val > click_threshold * current_variance {
@@ -409,7 +414,7 @@ fn apply_tkeo_repair(
             let max = a.max(b).max(c);
             block[n] = a + b + c - min - max;
         } else {
-            rms_acc = 0.99 * rms_acc + 0.01 * (block[n] * block[n]);
+            rms_acc = 0.99 * rms_acc + 0.01 * (hpf[n] * hpf[n]);
             clean_count = 0.99 * clean_count + 0.01;
         }
     }
