@@ -1636,6 +1636,15 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
         }
     }
 
+    let gain_db = unsafe { *plugin.port_gain };
+    let linear_gain = 10.0_f32.powf(gain_db / 20.0);
+    if (linear_gain - 1.0).abs() > 0.001 {
+        for i in 0..sample_count {
+            out_l[i] *= linear_gain;
+            out_r[i] *= linear_gain;
+        }
+    }
+
     // Write real-time status details every ~1s
     plugin.status_write_counter += 1;
     let frames_per_sec = (plugin.sample_rate as f32 / HOP_SIZE as f32).round() as usize;
