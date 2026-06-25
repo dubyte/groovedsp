@@ -89,7 +89,7 @@ while true; do
     echo "Waiting for plugin ports..."
     PORTS_READY=0
     for i in {1..30}; do
-        if jack_lsp | grep -q -E "${PLUGIN_NAME}.*:input_1"; then
+        if jack_lsp | grep -q -i "SVNR:Input"; then
             PORTS_READY=1
             echo "Ports registered."
             break
