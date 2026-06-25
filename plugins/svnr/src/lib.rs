@@ -1177,8 +1177,8 @@ fn process_stereo(
                 high_freq_boost_r
             };
 
-            let alpha_l = (strength_l * 0.1 * band_weight_l * freq_weight).min(1.0);
-            let alpha_r = (strength_r * 0.1 * band_weight_r * freq_weight).min(1.0);
+            let alpha_l = (strength_l * 0.25 * band_weight_l * freq_weight).min(1.0);
+            let alpha_r = (strength_r * 0.25 * band_weight_r * freq_weight).min(1.0);
 
             let mut out_l_re = l_real;
             let mut out_l_im = l_imag;
