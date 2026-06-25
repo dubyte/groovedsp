@@ -886,14 +886,6 @@
                         <span id="profile-desc" class="control-desc">Full processing for noisy records</span>
                     </div>
                 </div>
-                <div class="profile-selector">
-                    <button class="profile-btn" data-profile="full_restore" onclick="setProfile('full_restore')">Full</button>
-                    <button class="profile-btn" data-profile="gentle_clean" onclick="setProfile('gentle_clean')">Gentle</button>
-                    <button class="profile-btn" data-profile="click_only" onclick="setProfile('click_only')">Clicks</button>
-                    <button class="profile-btn" data-profile="noise_only" onclick="setProfile('noise_only')">Noise</button>
-                </div>
-            </div>
-
             <!-- Restoration Level Slider Card -->
             <div id="slider-card" class="control-card">
                 <div class="slider-header">
@@ -1372,12 +1364,7 @@
             }, 3000);
         }
 
-        const PROFILE_LABELS = {
-            full_restore: { title: 'Full processing for noisy records', slider: 'Suppresses clicks, crackles, & sibilance' },
-            gentle_clean: { title: 'Subtle touch-up for clean records', slider: 'Light suppression preserving transients' },
-            click_only: { title: 'Impulse removal only', slider: 'Removes pops and ticks, leaves surface noise' },
-            noise_only: { title: 'Surface noise reduction only', slider: 'Reduces hiss and crackle, preserves transients' },
-        };
+
 
         // Syncs all UI elements with status payload
         function syncUIState(status) {
@@ -1405,15 +1392,7 @@
                 }
             }
 
-            if (status.restoration_profile !== undefined) {
-                const profile = status.restoration_profile;
-                document.querySelectorAll('.profile-btn').forEach(btn => {
-                    btn.classList.toggle('active', btn.dataset.profile === profile);
-                });
-                const labels = PROFILE_LABELS[profile] || PROFILE_LABELS.full_restore;
-                document.getElementById('profile-desc').textContent = labels.title;
-                document.getElementById('slider-desc').textContent = labels.slider;
-            }
+
 
             if (status.restoration_level !== undefined && !sliderDragging) {
                 const val = Math.round(status.restoration_level);

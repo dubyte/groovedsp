@@ -52,40 +52,7 @@ HOME_DIR = os.path.expanduser("~")
 CONFIG_PATH = os.path.join(HOME_DIR, ".config/groovedsp/config.json")
 OSC_INFO_PATH = os.path.join(HOME_DIR, ".config/groovedsp/osc_info.json")
 
-PROFILE_MAPS = {
-    "full_restore": {
-        "decrackle_threshold_mul": 1.0,
-        "decrackle_drywet": 1.0,
-        "debess_intense_mul": 0.4,
-        "debess_sense_mul": 0.5,
-        "svnr_strength_mul": 1.0,
-        "svnr_bypass": 0.0,
-    },
-    "gentle_clean": {
-        "decrackle_threshold_mul": 0.6,
-        "decrackle_drywet": 1.0,
-        "debess_intense_mul": 0.15,
-        "debess_sense_mul": 0.2,
-        "svnr_strength_mul": 0.6,
-        "svnr_bypass": 0.0,
-    },
-    "click_only": {
-        "decrackle_threshold_mul": 1.0,
-        "decrackle_drywet": 1.0,
-        "debess_intense_mul": 0.0,
-        "debess_sense_mul": 0.0,
-        "svnr_strength_mul": 0.0,
-        "svnr_bypass": 1.0,
-    },
-    "noise_only": {
-        "decrackle_threshold_mul": 0.0,
-        "decrackle_drywet": 1.0,
-        "debess_intense_mul": 0.0,
-        "debess_sense_mul": 0.0,
-        "svnr_strength_mul": 1.0,
-        "svnr_bypass": 0.0,
-    },
-}
+
 
 
 def read_config():
@@ -193,11 +160,6 @@ def main():
     # Read SVNR learn state
     svnr_learn = float(config.get("svnr_learn", 0.0))
 
-    profile_id = config.get("restoration_profile", "full_restore")
-    if profile_id not in PROFILE_MAPS:
-        profile_id = "full_restore"
-    pmap = PROFILE_MAPS[profile_id]
-    print(f"Using restoration profile: {profile_id}")
 
     # 1. Apply JACK connections
     apply_jack_routing(mode)
@@ -225,26 +187,14 @@ def main():
 
     cartridge_peak = float(config.get("cartridge_peak", 1.0))
 
-    # 5. Map restoration_level to DeCrackle (Index 0)
-    base_thresh = 1.0 - level_pct * 0.7 * pmap["decrackle_threshold_mul"]
-    decrackle_threshold = base_thresh * cartridge_peak
-    send_plugin_param(osc_port, vst0_path, "DeCrackle.so", "filter", 0.4)
-    send_plugin_param(osc_port, vst0_path, "DeCrackle.so", "window", 0.5)
-    send_plugin_param(osc_port, vst0_path, "DeCrackle.so", "threshold", decrackle_threshold)
-    send_plugin_param(osc_port, vst0_path, "DeCrackle.so", "surface", 0.25)
-
-    if mode == "pass-through":
-        dry_wet_val = 0.0
-    else:
-        dry_wet_val = pmap["decrackle_drywet"]
     # 7. Map restoration_level to SVNR (Index 0)
     # If a learn cycle is in progress, bypass MUST be 0.0 so the DSP loop runs
     if svnr_learn > 0.0:
         effective_svnr_bypass = 0.0
     else:
-        effective_svnr_bypass = 1.0 if mode == "pass-through" else pmap["svnr_bypass"]
+        effective_svnr_bypass = 1.0 if mode == "pass-through" else 0.0
 
-    svnr_strength_scaled = level_pct * 10.0 * pmap["svnr_strength_mul"]
+    svnr_strength_scaled = level_pct * 10.0
     svnr_floor = 0.02 * cartridge_peak
 
     svnr_click = float(config.get("svnr_click", 0.5))
