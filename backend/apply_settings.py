@@ -154,7 +154,7 @@ def main():
         effective_svnr_bypass = 1.0 if mode == "pass-through" else 0.0
 
     svnr_strength_scaled = level_pct * 10.0
-    svnr_floor = 0.02 * cartridge_peak
+    svnr_floor = 1e-5 * cartridge_peak
 
     svnr_click = float(config.get("svnr_click", 0.5))
     svnr_crackle = float(config.get("svnr_crackle", 0.5))
@@ -164,14 +164,14 @@ def main():
     print(
         f"Sending SVNR settings: Bypass={effective_svnr_bypass}, Learn={svnr_learn}, Strength={svnr_strength_scaled:.2f}, Floor={svnr_floor}, Click={svnr_click}, Crackle={svnr_crackle}, Gain={svnr_gain}, Adapt={svnr_adapt}"
     )
-    send_osc_message(osc_port, svnr_path, "if", 4, effective_svnr_bypass)
-    send_osc_message(osc_port, svnr_path, "if", 5, svnr_learn)
-    send_osc_message(osc_port, svnr_path, "if", 6, svnr_strength_scaled)
-    send_osc_message(osc_port, svnr_path, "if", 7, svnr_floor)
-    send_osc_message(osc_port, svnr_path, "if", 8, svnr_click)
-    send_osc_message(osc_port, svnr_path, "if", 9, svnr_crackle)
-    send_osc_message(osc_port, svnr_path, "if", 10, svnr_gain)
-    send_osc_message(osc_port, svnr_path, "if", 11, svnr_adapt)
+    send_osc_message(osc_port, svnr_path, "if", 0, effective_svnr_bypass)
+    send_osc_message(osc_port, svnr_path, "if", 1, svnr_learn)
+    send_osc_message(osc_port, svnr_path, "if", 2, svnr_strength_scaled)
+    send_osc_message(osc_port, svnr_path, "if", 3, svnr_floor)
+    send_osc_message(osc_port, svnr_path, "if", 4, svnr_click)
+    send_osc_message(osc_port, svnr_path, "if", 5, svnr_crackle)
+    send_osc_message(osc_port, svnr_path, "if", 6, svnr_gain)
+    send_osc_message(osc_port, svnr_path, "if", 7, svnr_adapt)
     print(f"Applied Stage 2 (SVNR) settings via OSC path {svnr_path} on port {osc_port}")
 
 if __name__ == "__main__":
