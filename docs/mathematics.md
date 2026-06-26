@@ -65,7 +65,7 @@ A sliding minimum of the smoothed power spectrum is tracked over two overlapping
 $$P_{min}(k, l) = \min_{l' \in [l-D, l]} P_{band}(k, l')$$
 
 ### Continuous Signal Presence Probability (SPP)
-A rough signal presence indicator is derived from the ratio of smoothed power to the local minimum. This is smoothed again across frequency bins to yield a continuous probability $p(k, l) \in [0, 1]$.
+A rough signal presence indicator is derived from the ratio of smoothed power to the local minimum. This is smoothed again across frequency bins, and finally smoothed across time using a first-order recursive filter to yield a refined continuous probability $p(k, l) \in [0, 1]$. This two-stage frequency-time smoothing ensures robust probability transitions even in sparse spectrogram areas.
 
 ### Dynamic Tracker Freeze
 The noise floor update rate is adaptively interpolated based on the continuous SPP indicator:

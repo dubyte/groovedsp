@@ -2057,4 +2057,54 @@ mod tests {
             cleanup_svnr(handle);
         }
     }
+    #[test]
+    fn test_dsp_deadline_benchmark() {
+        unsafe {
+            let handle = instantiate_svnr(std::ptr::null(), 48000);
+            let plugin = &mut *(handle as *mut SvnrPlugin);
+            
+            let mut port_input_l = vec![0.0f32; 128];
+            let mut port_input_r = vec![0.0f32; 128];
+            let mut port_output_l = vec![0.0f32; 128];
+            let mut port_output_r = vec![0.0f32; 128];
+            let mut port_bypass = 0.0f32;
+            let mut port_gain = 0.0f32;
+            let mut port_click = 0.5f32;
+            let mut port_crackle = 0.5f32;
+            let mut port_learn = 0.0f32;
+            let mut port_strength = 5.0f32;
+            let mut port_floor = 0.1f32;
+            let mut port_adapt = 0.0f32;
+
+            plugin.port_input_l = port_input_l.as_mut_ptr();
+            plugin.port_input_r = port_input_r.as_mut_ptr();
+            plugin.port_output_l = port_output_l.as_mut_ptr();
+            plugin.port_output_r = port_output_r.as_mut_ptr();
+            plugin.port_bypass = &mut port_bypass;
+            plugin.port_gain = &mut port_gain;
+            plugin.port_click = &mut port_click;
+            plugin.port_crackle = &mut port_crackle;
+            plugin.port_learn = &mut port_learn;
+            plugin.port_strength = &mut port_strength;
+            plugin.port_floor = &mut port_floor;
+            plugin.port_adapt = &mut port_adapt;
+
+            let start = std::time::Instant::now();
+            let iterations = 1000;
+            for _ in 0..iterations {
+                run_svnr(handle, 128);
+            }
+            let elapsed = start.elapsed();
+            let avg_us = elapsed.as_micros() as f64 / iterations as f64;
+            
+            assert!(avg_us < 2000.0, "Average DSP time too high: {} us/frame", avg_us);
+            
+            cleanup_svnr(handle);
+        }
+    }
+
+    #[test]
+    fn test_lut_verification() {
+        assert!(M_V_LUT[0] > 0.99 && M_V_LUT[0] < 1.01, "LUT[0] should be ~1.0, was {}", M_V_LUT[0]);
+    }
 }
