@@ -403,13 +403,11 @@ fn apply_tkeo_repair(
         tkeo[n] = hpf[n] * hpf[n] - hpf[n - 1] * hpf[n + 1];
     }
 
-    let mut block_mad = 1e-9_f32;
+    let mut current_variance = 1e-9_f32;
     for n in 1..HOP_SIZE {
-        // Cap the HPF absolute value so massive clicks don't skew the noise floor estimation
-        block_mad += hpf[n].abs().min(0.01);
+        current_variance += hpf[n] * hpf[n];
     }
-    block_mad /= HOP_SIZE as f32;
-    let current_variance = block_mad * block_mad;
+    current_variance /= HOP_SIZE as f32;
 
     repaired.fill(false);
 
@@ -891,7 +889,7 @@ extern "C" fn instantiate_svnr(
     let mut window = vec![0.0; FFT_SIZE];
     for i in 0..FFT_SIZE {
         let w =
-            0.5 * (1.0 - ((2.0 * std::f32::consts::PI * i as f32) / ((FFT_SIZE - 1) as f32)).cos());
+            0.5 * (1.0 - ((2.0 * std::f32::consts::PI * i as f32) / (FFT_SIZE as f32)).cos());
         window[i] = w.sqrt();
     }
 
