@@ -16,6 +16,7 @@ CARLA_SINGLE="/usr/local/bin/carla-single"
 SAMPLE_RATE=48000
 BUFFER=128
 PERIODS=2
+AUDIO_CARD_PATTERN=${AUDIO_CARD_PATTERN:-"hifiberry\|sndrpihifiberry"}
 # =====================
 
 cleanup() {
@@ -31,27 +32,28 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 while true; do
-    echo "Waiting for HiFiBerry audio card..."
-    until aplay -l | grep -q "hifiberry\|sndrpihifiberry"; do
+    echo "Waiting for audio card matching: $AUDIO_CARD_PATTERN..."
+    until aplay -l | grep -q "$AUDIO_CARD_PATTERN"; do
         sleep 2
     done
     echo "Card found."
 
     # Set PGA input gain to -12dB to prevent ADC clipping.
-    # The native SVNR algorithm expects roughly -18 to -12 dBFS RMS
-    # so we pad the input slightly to ensure plenty of headroom
-    # before reaching the digital stage.
-    echo "Setting PGA input gain to -12dB..."
-    amixer -c 0 cset name='PGA Gain Left' 0 > /dev/null 2>&1 || true
-    amixer -c 0 cset name='PGA Gain Right' 0 > /dev/null 2>&1 || true
+    # The native SVNR algorithm expects roughly -18 to -12 dBFS RMS.
+    # Only run these amixer commands if a HiFiBerry card is targeted.
+    if [[ "$AUDIO_CARD_PATTERN" == *"hifiberry"* ]]; then
+        echo "Setting PGA input gain to -12dB..."
+        amixer -c 0 cset name='PGA Gain Left' 0 > /dev/null 2>&1 || true
+        amixer -c 0 cset name='PGA Gain Right' 0 > /dev/null 2>&1 || true
 
-    # Verify ALSA ADC input is set to 3.5mm jack (VINL1/VINR1)
-    LEFT_INPUT=$(amixer -c 0 get 'ADC Left Input' 2>/dev/null | grep -o 'VINL[0-9]*' | head -1)
-    RIGHT_INPUT=$(amixer -c 0 get 'ADC Right Input' 2>/dev/null | grep -o 'VINR[0-9]*' | head -1)
-    if [ "$LEFT_INPUT" != "VINL1" ] || [ "$RIGHT_INPUT" != "VINR1" ]; then
-        echo "Fixing ALSA ADC input selection to 3.5mm jack (VINL1/VINR1)..."
-        amixer -c 0 set 'ADC Left Input' VINL1[SE] > /dev/null 2>&1 || true
-        amixer -c 0 set 'ADC Right Input' VINR1[SE] > /dev/null 2>&1 || true
+        # Verify ALSA ADC input is set to 3.5mm jack (VINL1/VINR1)
+        LEFT_INPUT=$(amixer -c 0 get 'ADC Left Input' 2>/dev/null | grep -o 'VINL[0-9]*' | head -1)
+        RIGHT_INPUT=$(amixer -c 0 get 'ADC Right Input' 2>/dev/null | grep -o 'VINR[0-9]*' | head -1)
+        if [ "$LEFT_INPUT" != "VINL1" ] || [ "$RIGHT_INPUT" != "VINR1" ]; then
+            echo "Fixing ALSA ADC input selection to 3.5mm jack (VINL1/VINR1)..."
+            amixer -c 0 set 'ADC Left Input' VINL1[SE] > /dev/null 2>&1 || true
+            amixer -c 0 set 'ADC Right Input' VINR1[SE] > /dev/null 2>&1 || true
+        fi
     fi
 
     echo "Starting JACK..."
@@ -132,7 +134,7 @@ while true; do
             echo "$PLUGIN_NAME plugin stopped. Restarting pipeline..."
             break
         fi
-        if ! aplay -l | grep -q "hifiberry\|sndrpihifiberry"; then
+        if ! aplay -l | grep -q "$AUDIO_CARD_PATTERN"; then
             echo "Audio card removed. Waiting..."
             break
         fi
