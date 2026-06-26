@@ -369,7 +369,7 @@ fn apply_bin_gain(
     let xi = alpha_dd * (prev_clean_sq / noise_sq) + (1.0 - alpha_dd) * (gamma - 1.0).max(0.0);
 
     let em_gain_raw = ephraim_malah_gain(xi, gamma);
-    let em_gain = (1.0 - (1.0 - em_gain_raw) * alpha).clamp(0.0, 1.0);
+    let em_gain = (1.0 - (1.0 - em_gain_raw) * alpha).max(0.0).min(1.0);
 
     let floor_mult = if freq_hz > 4000.0 { 0.5 } else { 1.0 };
     let min_floor = noise_val * floor_val * floor_mult;
@@ -1243,7 +1243,7 @@ fn process_stereo(
             let freq_hz = (i as f32) * (plugin.sample_rate as f32) / (FFT_SIZE as f32);
 
             let smooth_step = |freq: f32, center: f32, width: f32| -> f32 {
-                ((freq - center) / width + 0.5).clamp(0.0, 1.0)
+                ((freq - center) / width + 0.5).max(0.0).min(1.0)
             };
 
             let bass_to_mid = smooth_step(freq_hz, 200.0, 200.0);
@@ -1279,8 +1279,12 @@ fn process_stereo(
                 + 0.7 * low_to_mid * (1.0 - mid_to_high)
                 + high_freq_boost_r * mid_to_high;
 
-            let alpha_l = (strength_l * 0.25 * band_weight_l * freq_weight).clamp(0.0, 0.65);
-            let alpha_r = (strength_r * 0.25 * band_weight_r * freq_weight).clamp(0.0, 0.65);
+            let alpha_l = (strength_l * 0.25 * band_weight_l * freq_weight)
+                .max(0.0)
+                .min(0.65);
+            let alpha_r = (strength_r * 0.25 * band_weight_r * freq_weight)
+                .max(0.0)
+                .min(0.65);
 
             let mut out_l_re = l_real;
             let mut out_l_im = l_imag;
@@ -1669,7 +1673,7 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
                 0.0
             } else {
                 let range = signal_thresh - silence_thresh;
-                ((signal_thresh - block_rms) / range).clamp(0.0, 1.0)
+                ((signal_thresh - block_rms) / range).max(0.0).min(1.0)
             };
 
             process_stereo(
