@@ -888,8 +888,7 @@ extern "C" fn instantiate_svnr(
     // Sine Window setup (satisfies constant-overlap-add constraint perfectly)
     let mut window = vec![0.0; FFT_SIZE];
     for i in 0..FFT_SIZE {
-        let w =
-            0.5 * (1.0 - ((2.0 * std::f32::consts::PI * i as f32) / (FFT_SIZE as f32)).cos());
+        let w = 0.5 * (1.0 - ((2.0 * std::f32::consts::PI * i as f32) / (FFT_SIZE as f32)).cos());
         window[i] = w.sqrt();
     }
 
@@ -922,8 +921,12 @@ extern "C" fn instantiate_svnr(
                         for i in 0..BINS {
                             let mut l: f32 = temp[i];
                             let mut r: f32 = temp[BINS + i];
-                            if l.is_nan() || l.is_infinite() { l = 0.0; }
-                            if r.is_nan() || r.is_infinite() { r = 0.0; }
+                            if l.is_nan() || l.is_infinite() {
+                                l = 0.0;
+                            }
+                            if r.is_nan() || r.is_infinite() {
+                                r = 0.0;
+                            }
                             left.noise_profile[i] = l;
                             right.noise_profile[i] = r;
                         }
@@ -1269,8 +1272,12 @@ fn process_stereo(
                 high_freq_boost_r
             };
 
-            let alpha_l = (strength_l * 0.25 * band_weight_l * freq_weight).max(0.0).min(1.0);
-            let alpha_r = (strength_r * 0.25 * band_weight_r * freq_weight).max(0.0).min(1.0);
+            let alpha_l = (strength_l * 0.25 * band_weight_l * freq_weight)
+                .max(0.0)
+                .min(1.0);
+            let alpha_r = (strength_r * 0.25 * band_weight_r * freq_weight)
+                .max(0.0)
+                .min(1.0);
 
             let mut out_l_re = l_real;
             let mut out_l_im = l_imag;
@@ -1454,13 +1461,22 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
         for i in 0..sample_count_usize {
             let mut l = in_l[i];
             let mut r = in_r[i];
-            if l.is_nan() || l.is_infinite() { l = 0.0; }
-            if r.is_nan() || r.is_infinite() { r = 0.0; }
+            if l.is_nan() || l.is_infinite() {
+                l = 0.0;
+            }
+            if r.is_nan() || r.is_infinite() {
+                r = 0.0;
+            }
             rms_sum += (l * l + r * r) as f64;
         }
     }
-    let block_rms = ((rms_sum / (2.0 * (if sample_count_usize > 0 { sample_count_usize } else { 1 }) as f64))
-        as f32)
+    let block_rms = ((rms_sum
+        / (2.0
+            * (if sample_count_usize > 0 {
+                sample_count_usize
+            } else {
+                1
+            }) as f64)) as f32)
         .sqrt();
 
     // Fast attack, slow release RMS envelope (approx 100ms release)
@@ -1554,7 +1570,7 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
     if learn_signal && !plugin.is_learning {
         plugin.learn_accum_l.fill(0.0);
         plugin.learn_accum_r.fill(0.0);
-            plugin.learn_frame_count = 0;
+        plugin.learn_frame_count = 0;
         plugin.is_learning = true;
         plugin.shared.log_event.store(3, Ordering::Relaxed);
     } else if !learn_signal && plugin.is_learning {
@@ -1575,8 +1591,12 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
         for i in 0..sample_count_usize {
             let mut val_l = in_l[i];
             let mut val_r = in_r[i];
-            if val_l.is_nan() || val_l.is_infinite() { val_l = 0.0; }
-            if val_r.is_nan() || val_r.is_infinite() { val_r = 0.0; }
+            if val_l.is_nan() || val_l.is_infinite() {
+                val_l = 0.0;
+            }
+            if val_r.is_nan() || val_r.is_infinite() {
+                val_r = 0.0;
+            }
             out_l[i] = plugin.left.delay_line[plugin.left.delay_ptr];
             out_r[i] = plugin.right.delay_line[plugin.right.delay_ptr];
             plugin.left.delay_line[plugin.left.delay_ptr] = val_l;
@@ -1615,8 +1635,12 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
         for i in 0..sample_count_usize {
             let mut val_l = in_l[i];
             let mut val_r = in_r[i];
-            if val_l.is_nan() || val_l.is_infinite() { val_l = 0.0; }
-            if val_r.is_nan() || val_r.is_infinite() { val_r = 0.0; }
+            if val_l.is_nan() || val_l.is_infinite() {
+                val_l = 0.0;
+            }
+            if val_r.is_nan() || val_r.is_infinite() {
+                val_r = 0.0;
+            }
             plugin.in_buf_l.push(val_l);
             plugin.in_buf_r.push(val_r);
         }
@@ -1669,7 +1693,11 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
             let click_sense = unsafe { *plugin.port_click };
             let crackle_sense = unsafe { *plugin.port_crackle };
 
-            let tracked_min = plugin.floor_min_a.min(plugin.floor_min_b).max(0.0001).min(0.005);
+            let tracked_min = plugin
+                .floor_min_a
+                .min(plugin.floor_min_b)
+                .max(0.0001)
+                .min(0.005);
             let silence_thresh = tracked_min * 2.0;
             let signal_thresh = tracked_min * 6.0;
 
