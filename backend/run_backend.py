@@ -14,8 +14,6 @@ CONFIG_DIR = os.path.join(HOME_DIR, ".config/groovedsp")
 OSC_INFO_PATH = os.path.join(CONFIG_DIR, "osc_info.json")
 CONFIG_PATH = os.path.join(CONFIG_DIR, "config.json")
 
-VST_DIR = os.path.join(HOME_DIR, ".vst")
-
 
 def read_config():
     """Read the current configuration for plugin selection."""
@@ -23,7 +21,7 @@ def read_config():
         with open(CONFIG_PATH, "r") as f:
             return json.load(f)
     except Exception:
-        return {"plugin": "DeCrackle.so"}
+        return {"plugin": "SVNR.so"}
 
 
 shutdown_requested = False
@@ -42,7 +40,7 @@ signal.signal(signal.SIGTERM, signal_handler)
 def main():
     global shutdown_requested
     print("Starting Carla Standalone C++ Backend (via ctypes)...")
-    
+
     try:
         if os.path.exists("/tmp/groovedsp_last_mode"):
             os.remove("/tmp/groovedsp_last_mode")
@@ -53,40 +51,22 @@ def main():
     host = CarlaHostDLL("/usr/local/lib/carla/libcarla_standalone2.so", False)
 
     # Read configuration for plugin selection
-    engine_name = "DeCrackle"
+    engine_name = "GrooveDSP"
     if not host.engine_init("JACK", engine_name):
         print("Error: Failed to initialize JACK engine")
         sys.exit(1)
 
-    # Always load DeCrackle at index 0 (Stage 1a: pops and clicks)
-    decrackle_path = os.path.join(VST_DIR, "DeCrackle.so")
-    print(f"Loading base DeCrackle VST plugin at index 0 from {decrackle_path}")
-    if not host.add_plugin(BINARY_NATIVE, PLUGIN_VST2, decrackle_path, "DeCrackle", "DeCrackle", 0, None, 0):
-        print("Error: Failed to add base DeCrackle VST plugin")
-        host.engine_close()
-        sys.exit(1)
-    host.set_active(0, True)
-
-    # Always load SVNR LADSPA plugin (Stage 2: noise reduction) at index 1
+    # Stage 1: SVNR LADSPA plugin (unified processing)
     svnr_path = os.path.join(HOME_DIR, ".ladspa/svnr.so")
     if not os.path.exists(svnr_path):
         svnr_path = "/usr/lib/ladspa/svnr.so"
-        
+
     print(f"Loading SVNR LADSPA plugin from {svnr_path}...")
     if not host.add_plugin(BINARY_NATIVE, PLUGIN_LADSPA, svnr_path, "SVNR", "svnr", 0, None, 0):
         print("Error: Failed to add SVNR LADSPA plugin. Exiting...")
         host.engine_close()
         sys.exit(1)
-    host.set_active(1, True)
-
-    # Always load DeBess at index 2 (Stage 1b: sibilance and micro-clicks)
-    debess_path = os.path.join(VST_DIR, "DeBess.so")
-    print(f"Loading DeBess VST plugin at index 2 from {debess_path}")
-    if not host.add_plugin(BINARY_NATIVE, PLUGIN_VST2, debess_path, "DeBess", "DeBess", 2, None, 0):
-        print("Error: Failed to add DeBess VST plugin at index 2")
-        host.engine_close()
-        sys.exit(1)
-    host.set_active(2, True)
+    host.set_active(0, True)
 
     # Idle a bit to allow ports to register and OSC server to start
     for _ in range(10):
@@ -113,9 +93,9 @@ def main():
                     {
                         "port": port,
                         "client_name": client_name,
-                        "plugin": "DeCrackle.so",
-                        "plugin_name": "DeCrackle",
-                        "param_count": 5,
+                        "plugin": "SVNR.so",
+                        "plugin_name": "SVNR",
+                        "param_count": 8,
                     },
                     f,
                 )
@@ -136,17 +116,9 @@ def main():
             now = time.time()
             if now - last_print_time >= 5.0:
                 try:
-                    params_0 = [host.get_current_parameter_value(0, i) for i in range(5)]
-                    params_2 = [host.get_current_parameter_value(2, i) for i in range(5)]
-                    print(f"[STATUS] DeCrackle VST parameters: {', '.join([f'{p:.2f}' for p in params_0])}")
-                    print(f"[STATUS] DeBess VST parameters: {', '.join([f'{p:.2f}' for p in params_2])}")
-                except Exception as e:
-                    print(f"[STATUS] VST parameters: Error reading params: {e}")
-
-                try:
-                    svnr_params = [host.get_current_parameter_value(1, i) for i in range(4)]
+                    svnr_params = [host.get_current_parameter_value(0, i) for i in range(8)]
                     print(
-                        f"[STATUS] SVNR parameters (Bypass, Learn, Strength, Floor): {', '.join([f'{p:.2f}' for p in svnr_params])}"
+                        f"[STATUS] SVNR parameters (Bypass, Learn, Strength, Floor, Click, Crackle, Gain, Adapt): {', '.join([f'{p:.2f}' for p in svnr_params])}"
                     )
                 except Exception as e:
                     print(f"[STATUS] SVNR parameters: Error reading params: {e}")
@@ -155,7 +127,7 @@ def main():
             # Check if SVNR is done learning (param 1 is SVNR_LEARN)
             if now - last_learn_check_time >= 1.0:
                 try:
-                    learn_val = host.get_current_parameter_value(1, 1)
+                    learn_val = host.get_current_parameter_value(0, 1)
                     if learn_val < 0.5:
                         config = read_config()
                         if float(config.get("svnr_learn", 0.0)) >= 0.5:

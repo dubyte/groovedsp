@@ -49,6 +49,10 @@ def read_config():
         "restoration_level": 50.0,
         "restoration_profile": "full_restore",
         "svnr_learn": 0.0,
+        "svnr_click": 0.5,
+        "svnr_crackle": 0.5,
+        "svnr_gain": 0.0,
+        "svnr_adapt": 0.5,
     }
 
 
@@ -173,6 +177,10 @@ def index():
         "restoration_level": config.get("restoration_level", 50.0),
         "restoration_profile": config.get("restoration_profile", "full_restore"),
         "svnr_learn": config.get("svnr_learn", 0.0),
+        "svnr_click": config.get("svnr_click", 0.5),
+        "svnr_crackle": config.get("svnr_crackle", 0.5),
+        "svnr_gain": config.get("svnr_gain", 0.0),
+        "svnr_adapt": config.get("svnr_adapt", 0.5),
         "cii": live["cii"],
         "mcra_active": live["mcra_active"],
         "is_learning_live": live["is_learning_live"],
@@ -203,6 +211,15 @@ def set_mode():
     return jsonify({"success": False, "message": f"Invalid mode: {new_mode}"}), 400
 
 
+def interpolate_curve(x, points):
+    for i in range(len(points) - 1):
+        x0, y0 = points[i]
+        x1, y1 = points[i + 1]
+        if x0 <= x <= x1:
+            return y0 + (y1 - y0) * ((x - x0) / (x1 - x0))
+    return points[-1][1]
+
+
 @app.route("/set_restoration_level", methods=["POST"])
 def set_restoration_level():
     """Update restoration level intensity slider (0-100%)."""
@@ -222,16 +239,72 @@ def set_restoration_level():
 
     config = read_config()
     config["restoration_level"] = level_val
+
+    # Piecewise perceptual mapping (Level -> [Click, Crackle, Denoise])
+    click_curve = [(0, 0.0), (10, 0.15), (25, 0.35), (50, 0.55), (75, 0.75), (90, 0.90), (100, 1.0)]
+    crackle_curve = [(0, 0.0), (10, 0.05), (25, 0.20), (50, 0.45), (75, 0.70), (90, 0.85), (100, 1.0)]
+    # We use svnr_adapt for Denoise/Strength in advanced settings just to show they map
+
+    config["svnr_click"] = interpolate_curve(level_val, click_curve)
+    config["svnr_crackle"] = interpolate_curve(level_val, crackle_curve)
+
     write_config(config)
 
     success = run_apply_settings()
     return jsonify(
         {
             "success": success,
-            "value": level_val,
+            "level": level_val,
             "message": "Restoration level updated instantly" if success else "Failed to apply settings",
         }
     )
+
+
+def create_param_endpoint(param_name, min_val, max_val):
+    def set_param():
+        data = request.get_json()
+        val = data.get("value", min_val + (max_val - min_val) / 2.0)
+        try:
+            val = float(val)
+            if not (min_val <= val <= max_val):
+                raise ValueError()
+        except ValueError:
+            return jsonify({"success": False, "message": f"{param_name} must be between {min_val} and {max_val}"}), 400
+
+        config = read_config()
+        config[param_name] = val
+        write_config(config)
+
+        success = run_apply_settings()
+        return jsonify({"success": success, "value": val, "message": f"{param_name} updated"})
+
+    return set_param
+
+
+app.add_url_rule(
+    "/set_svnr_click",
+    endpoint="set_svnr_click",
+    view_func=create_param_endpoint("svnr_click", 0.0, 1.0),
+    methods=["POST"],
+)
+app.add_url_rule(
+    "/set_svnr_crackle",
+    endpoint="set_svnr_crackle",
+    view_func=create_param_endpoint("svnr_crackle", 0.0, 1.0),
+    methods=["POST"],
+)
+app.add_url_rule(
+    "/set_svnr_gain",
+    endpoint="set_svnr_gain",
+    view_func=create_param_endpoint("svnr_gain", -12.0, 12.0),
+    methods=["POST"],
+)
+app.add_url_rule(
+    "/set_svnr_adapt",
+    endpoint="set_svnr_adapt",
+    view_func=create_param_endpoint("svnr_adapt", 0.0, 1.0),
+    methods=["POST"],
+)
 
 
 @app.route("/set_profile", methods=["POST"])
@@ -303,6 +376,10 @@ def reset_defaults():
         "restoration_level": 50.0,
         "restoration_profile": "full_restore",
         "svnr_learn": 0.0,
+        "svnr_click": 0.5,
+        "svnr_crackle": 0.5,
+        "svnr_gain": 0.0,
+        "svnr_adapt": 0.5,
     }
     write_config(DEFAULT_CONFIG)
     success = run_apply_settings()
@@ -342,6 +419,10 @@ def status():
             "restoration_level": config.get("restoration_level", 50.0),
             "restoration_profile": config.get("restoration_profile", "full_restore"),
             "svnr_learn": config.get("svnr_learn", 0.0),
+            "svnr_click": config.get("svnr_click", 0.5),
+            "svnr_crackle": config.get("svnr_crackle", 0.5),
+            "svnr_gain": config.get("svnr_gain", 0.0),
+            "svnr_adapt": config.get("svnr_adapt", 0.5),
             "cii": live["cii"],
             "mcra_active": live["mcra_active"],
             "is_learning_live": live["is_learning_live"],

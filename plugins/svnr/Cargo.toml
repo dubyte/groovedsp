@@ -11,3 +11,4 @@ crate-type = ["cdylib"]
 directories = "6.0.0"
 libc = "0.2"
 rustfft = "6.2"
+rtrb = "0.3"
