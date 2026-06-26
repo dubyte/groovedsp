@@ -264,20 +264,20 @@ impl McraState {
         for i in 0..BINS {
             let p_min = self.min_buf_a[i].min(self.min_buf_b[i]).max(1e-15);
             let power = magnitudes[i] * magnitudes[i];
-            
+
             // Rough a posteriori SNR (relative to long-term minimum)
             let gamma_rough = power / p_min;
-            
+
             // Decision-directed a priori SNR for rough SPP
             let xi_rough = 0.92 * self.xi_rough_prev[i] + 0.08 * (gamma_rough - 1.0).max(0.0);
             self.xi_rough_prev[i] = xi_rough;
-            
+
             // Rough speech presence probability
             let v_rough = (xi_rough / (1.0 + xi_rough)) * gamma_rough;
             p_rough[i] = 1.0 - (1.0 / (1.0 + xi_rough)) * (-v_rough).exp();
             p_rough[i] = p_rough[i].clamp(0.0, 1.0);
         }
-        
+
         // Frequency smoothing of rough SPP -> refined SPP
         let mut p_refined = vec![0.0; BINS];
         for i in 0..BINS {
@@ -380,9 +380,17 @@ fn apply_tkeo_repair(
         repaired.fill(false);
         return;
     }
-    
-    let click_threshold = if click_sense > 0.0 { 12.0 * (1.0 - click_sense).max(0.01) } else { f32::MAX };
-    let crackle_threshold = if crackle_sense > 0.0 { 5.0 * (1.0 - crackle_sense).max(0.01) } else { f32::MAX };
+
+    let click_threshold = if click_sense > 0.0 {
+        12.0 * (1.0 - click_sense).max(0.01)
+    } else {
+        f32::MAX
+    };
+    let crackle_threshold = if crackle_sense > 0.0 {
+        5.0 * (1.0 - crackle_sense).max(0.01)
+    } else {
+        f32::MAX
+    };
 
     repaired.fill(false);
     let mut hpf = [0.0; HOP_SIZE];
@@ -408,7 +416,7 @@ fn apply_tkeo_repair(
     // Pass 1: Detect clicks
     for n in 1..HOP_SIZE - 1 {
         let tkeo_val = tkeo[n].abs();
-        
+
         if tkeo_val > click_threshold * current_variance && tkeo_val > 1e-5_f32 {
             repaired[n] = true;
         } else if tkeo_val > crackle_threshold * current_variance && tkeo_val > 1e-6_f32 {
@@ -451,26 +459,35 @@ fn apply_tkeo_repair(
 
             let val_start = block[start - 1];
             let val_end = block[end + 1];
-            
+
             // Estimate derivatives at the boundaries using finite differences
-            let m0 = if start >= 2 { block[start - 1] - block[start - 2] } else { 0.0 };
-            let m1 = if end + 2 < HOP_SIZE { block[end + 2] - block[end + 1] } else { 0.0 };
-            
+            let m0 = if start >= 2 {
+                block[start - 1] - block[start - 2]
+            } else {
+                0.0
+            };
+            let m1 = if end + 2 < HOP_SIZE {
+                block[end + 2] - block[end + 1]
+            } else {
+                0.0
+            };
+
             let gap_len = (end - start + 2) as f32;
 
             for i in start..=end {
                 let t = (i - start + 1) as f32 / gap_len;
                 let t2 = t * t;
                 let t3 = t2 * t;
-                
+
                 // Hermite basis functions
                 let h00 = 2.0 * t3 - 3.0 * t2 + 1.0;
                 let h10 = t3 - 2.0 * t2 + t;
                 let h01 = -2.0 * t3 + 3.0 * t2;
                 let h11 = t3 - t2;
-                
+
                 // Interpolate
-                block[i] = h00 * val_start + h10 * m0 * gap_len + h01 * val_end + h11 * m1 * gap_len;
+                block[i] =
+                    h00 * val_start + h10 * m0 * gap_len + h01 * val_end + h11 * m1 * gap_len;
             }
             n = end + 1;
         } else {
@@ -884,7 +901,7 @@ extern "C" fn instantiate_svnr(
             if len == (BINS * 2 * 4 + 4) as u64 || len == (BINS * 2 * 4) as u64 {
                 let is_v2 = len == (BINS * 2 * 4 + 4) as u64;
                 let mut valid = true;
-                
+
                 if is_v2 {
                     let mut version_bytes = [0u8; 4];
                     if f.read_exact(&mut version_bytes).is_ok() {
@@ -954,8 +971,12 @@ extern "C" fn instantiate_svnr(
                 let f_path = get_fingerprint_path();
                 if let Ok(mut f) = File::create(&f_path) {
                     let _ = f.write_all(&FINGERPRINT_VERSION.to_le_bytes());
-                    let bytes: &[u8] =
-                        unsafe { slice::from_raw_parts(temp_buffer.as_ptr() as *const u8, temp_buffer.len() * 4) };
+                    let bytes: &[u8] = unsafe {
+                        slice::from_raw_parts(
+                            temp_buffer.as_ptr() as *const u8,
+                            temp_buffer.len() * 4,
+                        )
+                    };
                     if f.write_all(bytes).is_ok() {
                         println!("[SVNR] Successfully wrote fingerprint to {}", f_path);
                     } else {
@@ -1090,8 +1111,18 @@ fn process_stereo(
     crackle_sense: f32,
     gate_factor: f32,
 ) {
-    apply_tkeo_repair(input_block_l, &mut plugin.left.repaired, click_sense, crackle_sense);
-    apply_tkeo_repair(input_block_r, &mut plugin.right.repaired, click_sense, crackle_sense);
+    apply_tkeo_repair(
+        input_block_l,
+        &mut plugin.left.repaired,
+        click_sense,
+        crackle_sense,
+    );
+    apply_tkeo_repair(
+        input_block_r,
+        &mut plugin.right.repaired,
+        click_sense,
+        crackle_sense,
+    );
 
     // Stage input into FIFOs
     for i in 0..HOP_SIZE {
@@ -1204,8 +1235,8 @@ fn process_stereo(
             } else {
                 1.0
             };
-            
-            // Dynamic Silence Gating: when music stops (gate_factor -> 1.0), 
+
+            // Dynamic Silence Gating: when music stops (gate_factor -> 1.0),
             // protection weights interpolate to 1.0 to fully mute residual hiss.
             let freq_weight = base_weight * (1.0 - gate_factor) + (1.0 * gate_factor);
 
@@ -1471,7 +1502,8 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
 
     // 5-second minimum RMS tracking for adaptive noise floor
     plugin.floor_timer += block_duration;
-    if block_rms > 0.0001 { // ignore perfect silence (ADC off)
+    if block_rms > 0.0001 {
+        // ignore perfect silence (ADC off)
         if block_rms < plugin.floor_min_b {
             plugin.floor_min_b = block_rms;
         }
@@ -1612,7 +1644,7 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
             let tracked_min = plugin.floor_min_a.min(plugin.floor_min_b).max(0.0001);
             let silence_thresh = tracked_min * 2.0;
             let signal_thresh = tracked_min * 6.0;
-            
+
             let gate_factor = if block_rms < silence_thresh {
                 1.0
             } else if block_rms > signal_thresh {
@@ -1684,18 +1716,50 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
                             let second_ptr = second.as_mut_ptr() as *mut f32;
                             unsafe {
                                 if len1 >= BINS * 2 {
-                                    std::ptr::copy_nonoverlapping(plugin.left.noise_profile.as_ptr(), first_ptr, BINS);
-                                    std::ptr::copy_nonoverlapping(plugin.right.noise_profile.as_ptr(), first_ptr.add(BINS), BINS);
+                                    std::ptr::copy_nonoverlapping(
+                                        plugin.left.noise_profile.as_ptr(),
+                                        first_ptr,
+                                        BINS,
+                                    );
+                                    std::ptr::copy_nonoverlapping(
+                                        plugin.right.noise_profile.as_ptr(),
+                                        first_ptr.add(BINS),
+                                        BINS,
+                                    );
                                 } else if len1 >= BINS {
-                                    std::ptr::copy_nonoverlapping(plugin.left.noise_profile.as_ptr(), first_ptr, BINS);
+                                    std::ptr::copy_nonoverlapping(
+                                        plugin.left.noise_profile.as_ptr(),
+                                        first_ptr,
+                                        BINS,
+                                    );
                                     let rem = len1 - BINS;
-                                    std::ptr::copy_nonoverlapping(plugin.right.noise_profile.as_ptr(), first_ptr.add(BINS), rem);
-                                    std::ptr::copy_nonoverlapping(plugin.right.noise_profile.as_ptr().add(rem), second_ptr, BINS - rem);
+                                    std::ptr::copy_nonoverlapping(
+                                        plugin.right.noise_profile.as_ptr(),
+                                        first_ptr.add(BINS),
+                                        rem,
+                                    );
+                                    std::ptr::copy_nonoverlapping(
+                                        plugin.right.noise_profile.as_ptr().add(rem),
+                                        second_ptr,
+                                        BINS - rem,
+                                    );
                                 } else {
-                                    std::ptr::copy_nonoverlapping(plugin.left.noise_profile.as_ptr(), first_ptr, len1);
+                                    std::ptr::copy_nonoverlapping(
+                                        plugin.left.noise_profile.as_ptr(),
+                                        first_ptr,
+                                        len1,
+                                    );
                                     let rem = BINS - len1;
-                                    std::ptr::copy_nonoverlapping(plugin.left.noise_profile.as_ptr().add(len1), second_ptr, rem);
-                                    std::ptr::copy_nonoverlapping(plugin.right.noise_profile.as_ptr(), second_ptr.add(rem), BINS);
+                                    std::ptr::copy_nonoverlapping(
+                                        plugin.left.noise_profile.as_ptr().add(len1),
+                                        second_ptr,
+                                        rem,
+                                    );
+                                    std::ptr::copy_nonoverlapping(
+                                        plugin.right.noise_profile.as_ptr(),
+                                        second_ptr.add(rem),
+                                        BINS,
+                                    );
                                 }
                             }
                             unsafe { chunk.commit_all() };
@@ -1741,7 +1805,10 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
         let mcra_active = plugin.left.mcra.initialized && plugin.right.mcra.initialized;
         let is_learning = plugin.is_learning;
         plugin.shared.cii.store(cii, Ordering::Relaxed);
-        plugin.shared.mcra_active.store(mcra_active, Ordering::Relaxed);
+        plugin
+            .shared
+            .mcra_active
+            .store(mcra_active, Ordering::Relaxed);
         plugin.shared.learning.store(is_learning, Ordering::Relaxed);
     }
 }
@@ -1753,7 +1820,10 @@ extern "C" fn cleanup_svnr(instance: LADSPA_Handle) {
     let mut plugin = unsafe { Box::from_raw(instance as *mut SvnrPlugin) };
 
     // Shutdown file writer thread cleanly
-        plugin.shared.thread_should_exit.store(true, Ordering::Relaxed);
+    plugin
+        .shared
+        .thread_should_exit
+        .store(true, Ordering::Relaxed);
 
     if let Some(handle) = plugin.write_thread_handle.take() {
         let _ = handle.join();
