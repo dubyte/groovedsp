@@ -3,6 +3,7 @@ import os
 import subprocess
 from flask import render_template, request, jsonify
 from app import app
+from apply_settings import apply_jack_routing, apply_osc_settings
 
 HOME_DIR = os.path.expanduser("~")
 CONFIG_PATH = os.path.join(HOME_DIR, ".config/groovedsp/config.json")
@@ -10,7 +11,6 @@ STATUS_PATH = os.path.join(HOME_DIR, ".config/groovedsp/svnr_status.json")
 
 # Dynamically resolve paths relative to this package file
 BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-APPLY_SETTINGS_PATH = os.path.join(BACKEND_DIR, "apply_settings.py")
 
 
 def ensure_config_dir():
@@ -60,16 +60,21 @@ def write_config(config):
     """Write configuration to XDG directory."""
     ensure_config_dir()
     try:
-        with open(CONFIG_PATH, "w") as f:
+        tmp_path = CONFIG_PATH + ".tmp"
+        with open(tmp_path, "w") as f:
             json.dump(config, f, indent=2)
+        os.replace(tmp_path, CONFIG_PATH)
     except Exception as e:
         print(f"Failed to write config: {e}")
 
 
 def run_apply_settings():
-    """Execute apply_settings.py to apply JACK and OSC parameters instantly."""
+    """Execute apply_settings in-process to apply JACK and OSC parameters instantly."""
     try:
-        subprocess.run(["python3", APPLY_SETTINGS_PATH], check=True)
+        config = read_config()
+        mode = config.get("current_mode", "decrackle")
+        apply_jack_routing(mode)
+        apply_osc_settings(config)
         return True
     except Exception as e:
         print(f"Failed to apply settings: {e}")
@@ -150,13 +155,7 @@ def get_svnr_live_status():
 def restart_pipeline():
     """Kill active processes, letting systemd restart the groovedsp pipeline."""
     try:
-        subprocess.run(["pkill", "-9", "-f", "groovedsp/run.sh"], check=False)
-        subprocess.run(["pkill", "-9", "-f", "run_backend.py"], check=False)
-        subprocess.run(["pkill", "-9", "jackd"], check=False)
-        subprocess.run(["pkill", "-9", "-f", "carla"], check=False)
-        subprocess.run(["pkill", "-9", "-f", "jalv"], check=False)
-        subprocess.run(["pkill", "-9", "carla-bridge-native"], check=False)
-        subprocess.run(["pkill", "-9", "carla-single"], check=False)
+        subprocess.run(["systemctl", "restart", "groovedsp"], check=False)
         return True
     except Exception as e:
         print(f"Error restarting pipeline: {e}")

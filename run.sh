@@ -23,8 +23,6 @@ cleanup() {
     echo "Cleaning up audio pipeline..."
     kill $PLUGIN_PID $JACK_PID 2>/dev/null || true
     pkill -9 -f "svnr\.so" 2>/dev/null || true
-    pkill -9 carla-bridge-native 2>/dev/null || true
-    pkill -9 carla-single 2>/dev/null || true
     pkill -9 -f run_backend.py 2>/dev/null || true
     wait
     exit 0
@@ -72,8 +70,6 @@ while true; do
 
     echo "Starting $PLUGIN_NAME LADSPA plugin via run_backend.py..."
     pkill -9 -f "svnr\.so" 2>/dev/null || true
-    pkill -9 carla-bridge-native 2>/dev/null || true
-    pkill -9 carla-single 2>/dev/null || true
     pkill -9 -f run_backend.py 2>/dev/null || true
     
 
