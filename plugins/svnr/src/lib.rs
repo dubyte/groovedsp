@@ -1088,6 +1088,7 @@ fn process_stereo(
     floor_val: f32,
     click_sense: f32,
     crackle_sense: f32,
+    gate_factor: f32,
 ) {
     apply_tkeo_repair(input_block_l, &mut plugin.left.repaired, click_sense, crackle_sense);
     apply_tkeo_repair(input_block_r, &mut plugin.right.repaired, click_sense, crackle_sense);
@@ -1192,7 +1193,7 @@ fn process_stereo(
             // >12kHz: Air band -> 0.15x subtraction to protect extreme highs and retain brightness.
             // <200Hz: Bass band -> 0.3x subtraction to safeguard sub-bass frequencies.
             let freq_hz = (i as f32) * (plugin.sample_rate as f32) / (FFT_SIZE as f32);
-            let freq_weight = if freq_hz > 2000.0 && freq_hz < 8000.0 {
+            let base_weight = if freq_hz > 2000.0 && freq_hz < 8000.0 {
                 1.5
             } else if freq_hz >= 8000.0 && freq_hz < 12000.0 {
                 0.6
@@ -1203,6 +1204,10 @@ fn process_stereo(
             } else {
                 1.0
             };
+            
+            // Dynamic Silence Gating: when music stops (gate_factor -> 1.0), 
+            // protection weights interpolate to 1.0 to fully mute residual hiss.
+            let freq_weight = base_weight * (1.0 - gate_factor) + (1.0 * gate_factor);
 
             // Teager-Kaiser Energy scaling:
             // Scales high-frequency target based on real-time Crackle Intensity Index.
@@ -1604,6 +1609,19 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
             let click_sense = unsafe { *plugin.port_click };
             let crackle_sense = unsafe { *plugin.port_crackle };
 
+            let tracked_min = plugin.floor_min_a.min(plugin.floor_min_b).max(0.0001);
+            let silence_thresh = tracked_min * 2.0;
+            let signal_thresh = tracked_min * 6.0;
+            
+            let gate_factor = if block_rms < silence_thresh {
+                1.0
+            } else if block_rms > signal_thresh {
+                0.0
+            } else {
+                let range = signal_thresh - silence_thresh;
+                ((signal_thresh - block_rms) / range).clamp(0.0, 1.0)
+            };
+
             process_stereo(
                 plugin,
                 &*fft_fwd,
@@ -1616,6 +1634,7 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
                 floor_val,
                 click_sense,
                 crackle_sense,
+                gate_factor,
             );
 
             for i in 0..HOP_SIZE {
