@@ -31,9 +31,26 @@ def process(frames):
 client.activate()
 time.sleep(0.2)
 
+import re
+import subprocess
+
+
+def find_jack_port(pattern):
+    try:
+        res = subprocess.run(["jack_lsp"], capture_output=True, text=True)
+        for line in res.stdout.splitlines():
+            if re.search(pattern, line):
+                return line.strip()
+    except Exception:
+        pass
+    return None
+
+
 try:
-    client.connect("system:capture_1", "AudioCapture:in_raw")
-    client.connect("SVNR:Output Left", "AudioCapture:in_clean")
+    capture_port = find_jack_port(r"system:capture_(1|left|L|.*_1)") or "system:capture_1"
+    svnr_port = find_jack_port(r"SVNR.*Output.*Left") or "SVNR:Output Left"
+    client.connect(capture_port, "AudioCapture:in_raw")
+    client.connect(svnr_port, "AudioCapture:in_clean")
 except Exception as e:
     print(f"Connection error: {e}")
     client.deactivate()

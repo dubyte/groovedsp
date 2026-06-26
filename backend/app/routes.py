@@ -53,6 +53,7 @@ def read_config():
         "svnr_crackle": 0.5,
         "svnr_gain": 0.0,
         "svnr_adapt": 0.5,
+        "pga_gain": 0,
     }
 
 
@@ -95,15 +96,48 @@ def get_pipeline_status():
         return False
 
 
+import time
+
+_cpu_last_time = 0.0
+_cpu_last_active = 0
+_cpu_last_total = 0
+_cpu_last_usage = 0.0
+
+
 def get_cpu_usage():
-    """Get CPU usage percentage based on load average."""
+    """Get CPU usage percentage based on /proc/stat active times."""
+    global _cpu_last_time, _cpu_last_active, _cpu_last_total, _cpu_last_usage
+    now = time.time()
+    if now - _cpu_last_time < 1.0:
+        return _cpu_last_usage
     try:
-        with open("/proc/loadavg", "r") as f:
-            load = f.read().split()
-            num_cpus = os.cpu_count() or 4
-            return round(float(load[0]) / num_cpus * 100, 1)
+        with open("/proc/stat", "r") as f:
+            parts = f.readline().split()
+            if parts[0] == "cpu":
+                # user(1), nice(2), system(3), idle(4), iowait(5), irq(6), softirq(7), steal(8)
+                # indices in parts are +1
+                active = sum(int(x) for i, x in enumerate(parts[1:9]) if i != 3 and i != 4)
+                total = sum(int(x) for x in parts[1:9])
+                if _cpu_last_total > 0:
+                    d_active = active - _cpu_last_active
+                    d_total = total - _cpu_last_total
+                    if d_total > 0:
+                        _cpu_last_usage = round((d_active / d_total) * 100.0, 1)
+                _cpu_last_active = active
+                _cpu_last_total = total
+                _cpu_last_time = now
     except Exception:
-        return 0.0
+        pass
+    return _cpu_last_usage
+
+
+def get_xrun_count():
+    """Read JACK XRUN count."""
+    try:
+        with open("/tmp/groovedsp_xrun_count", "r") as f:
+            return int(f.read().strip())
+    except Exception:
+        return 0
 
 
 def get_cpu_temp():
@@ -183,6 +217,8 @@ def index():
         "cii": live["cii"],
         "mcra_active": live["mcra_active"],
         "is_learning_live": live["is_learning_live"],
+        "xrun_count": get_xrun_count(),
+        "pga_gain": config.get("pga_gain", 0),
     }
     return render_template("index.html", status=status)
 
@@ -379,6 +415,7 @@ def reset_defaults():
         "svnr_crackle": 0.5,
         "svnr_gain": 0.0,
         "svnr_adapt": 0.5,
+        "pga_gain": 0,
     }
     write_config(DEFAULT_CONFIG)
     success = run_apply_settings()
@@ -425,5 +462,7 @@ def status():
             "cii": live["cii"],
             "mcra_active": live["mcra_active"],
             "is_learning_live": live["is_learning_live"],
+            "xrun_count": get_xrun_count(),
+            "pga_gain": config.get("pga_gain", 0),
         }
     )

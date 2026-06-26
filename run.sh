@@ -21,7 +21,8 @@ AUDIO_CARD_PATTERN=${AUDIO_CARD_PATTERN:-"hifiberry\|sndrpihifiberry"}
 
 cleanup() {
     echo "Cleaning up audio pipeline..."
-    kill $PLUGIN_PID $JACK_PID 2>/dev/null || true
+    kill $PLUGIN_PID $JACK_PID $XRUN_MON_PID 2>/dev/null || true
+    pkill -9 -P $XRUN_MON_PID 2>/dev/null || true
     pkill -9 -f "svnr\.so" 2>/dev/null || true
     pkill -9 -f run_backend.py 2>/dev/null || true
     wait
@@ -35,30 +36,38 @@ while true; do
         sleep 2
     done
     echo "Card found."
+    CARD_NUM=$(aplay -l | grep -B1 "$AUDIO_CARD_PATTERN" | head -1 | grep -oP 'card \K[0-9]+')
 
     # Set PGA input gain to -12dB to prevent ADC clipping.
     # The native SVNR algorithm expects roughly -18 to -12 dBFS RMS.
     # Only run these amixer commands if a HiFiBerry card is targeted.
     if [[ "$AUDIO_CARD_PATTERN" == *"hifiberry"* ]]; then
-        echo "Setting PGA input gain to -12dB..."
-        amixer -c 0 cset name='PGA Gain Left' 0 > /dev/null 2>&1 || true
-        amixer -c 0 cset name='PGA Gain Right' 0 > /dev/null 2>&1 || true
+        CONFIG_PATH="$HOME/.config/groovedsp/config.json"
+        PGA_GAIN_VAL=$(python3 -c "import json; print(int(json.load(open('$CONFIG_PATH')).get('pga_gain', 0)))" 2>/dev/null || echo "0")
+        echo "Setting PGA input gain to ${PGA_GAIN_VAL}..."
+        amixer -c $CARD_NUM cset name='PGA Gain Left' $PGA_GAIN_VAL > /dev/null 2>&1 || true
+        amixer -c $CARD_NUM cset name='PGA Gain Right' $PGA_GAIN_VAL > /dev/null 2>&1 || true
 
         # Verify ALSA ADC input is set to 3.5mm jack (VINL1/VINR1)
-        LEFT_INPUT=$(amixer -c 0 get 'ADC Left Input' 2>/dev/null | grep -o 'VINL[0-9]*' | head -1)
-        RIGHT_INPUT=$(amixer -c 0 get 'ADC Right Input' 2>/dev/null | grep -o 'VINR[0-9]*' | head -1)
+        LEFT_INPUT=$(amixer -c $CARD_NUM get 'ADC Left Input' 2>/dev/null | grep -o 'VINL[0-9]*' | head -1)
+        RIGHT_INPUT=$(amixer -c $CARD_NUM get 'ADC Right Input' 2>/dev/null | grep -o 'VINR[0-9]*' | head -1)
         if [ "$LEFT_INPUT" != "VINL1" ] || [ "$RIGHT_INPUT" != "VINR1" ]; then
             echo "Fixing ALSA ADC input selection to 3.5mm jack (VINL1/VINR1)..."
-            amixer -c 0 set 'ADC Left Input' VINL1[SE] > /dev/null 2>&1 || true
-            amixer -c 0 set 'ADC Right Input' VINR1[SE] > /dev/null 2>&1 || true
+            amixer -c $CARD_NUM set 'ADC Left Input' VINL1[SE] > /dev/null 2>&1 || true
+            amixer -c $CARD_NUM set 'ADC Right Input' VINR1[SE] > /dev/null 2>&1 || true
         fi
     fi
 
     echo "Starting JACK..."
 
-    # Start JACK directly on the HiFiBerry card (hw:0) with 2 input and 2 output channels.
-    jackd -P70 -dalsa -dhw:0 -r$SAMPLE_RATE -p$BUFFER -n$PERIODS -i 2 -o 2 &
+    # Start JACK directly on the dynamically discovered card with 2 input and 2 output channels.
+    jackd -P70 -dalsa -dhw:$CARD_NUM -r$SAMPLE_RATE -p$BUFFER -n$PERIODS -i 2 -o 2 2>/tmp/jackd_stderr.log &
     JACK_PID=$!
+    ( tail -f /tmp/jackd_stderr.log | while read line; do
+        echo "$line" | grep -q "XRUN" && \
+          echo $(( $(cat /tmp/groovedsp_xrun_count 2>/dev/null || echo 0) + 1 )) > /tmp/groovedsp_xrun_count
+      done ) &
+    XRUN_MON_PID=$!
     sleep 3
 
     # Verify JACK started successfully
@@ -106,10 +115,14 @@ while true; do
         # Fallback if apply_settings.py is missing
         CLIENT_NAME=$(jack_lsp | grep -m1 -o -E "${PLUGIN_NAME}[A-Za-z0-9_-]*")
         if [ -n "$CLIENT_NAME" ]; then
-            jack_connect system:capture_1 "${CLIENT_NAME}:input_1"
-            jack_connect system:capture_2 "${CLIENT_NAME}:input_2"
-            jack_connect "${CLIENT_NAME}:output_1" system:playback_1
-            jack_connect "${CLIENT_NAME}:output_2" system:playback_2
+            CAP1=$(jack_lsp | grep -m1 -E "system:capture_(1|left|L|.*_1)")
+            CAP2=$(jack_lsp | grep -m1 -E "system:capture_(2|right|R|.*_2)")
+            PB1=$(jack_lsp | grep -m1 -E "system:playback_(1|left|L|.*_1)")
+            PB2=$(jack_lsp | grep -m1 -E "system:playback_(2|right|R|.*_2)")
+            [ -n "$CAP1" ] && jack_connect "$CAP1" "${CLIENT_NAME}:input_1" || true
+            [ -n "$CAP2" ] && jack_connect "$CAP2" "${CLIENT_NAME}:input_2" || true
+            [ -n "$PB1" ] && jack_connect "${CLIENT_NAME}:output_1" "$PB1" || true
+            [ -n "$PB2" ] && jack_connect "${CLIENT_NAME}:output_2" "$PB2" || true
         fi
     fi
 
@@ -138,7 +151,8 @@ while true; do
     done
 
     # Clean up before retry
-    kill $PLUGIN_PID $JACK_PID 2>/dev/null || true
+    kill $PLUGIN_PID $JACK_PID $XRUN_MON_PID 2>/dev/null || true
+    pkill -9 -P $XRUN_MON_PID 2>/dev/null || true
     wait
     sleep 2
     echo "Restarting pipeline..."

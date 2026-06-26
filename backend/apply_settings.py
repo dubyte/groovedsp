@@ -182,6 +182,7 @@ def apply_osc_settings(config):
     send_osc_message(osc_port, svnr_path, "if", 7, svnr_adapt)
     print(f"Applied Stage 2 (SVNR) settings via OSC path {svnr_path} on port {osc_port}")
 
+
 def main():
     config = read_config()
     mode = config.get("current_mode", "decrackle")

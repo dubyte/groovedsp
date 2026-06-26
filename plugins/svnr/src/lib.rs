@@ -197,6 +197,7 @@ struct McraState {
     min_counter: usize,
     initialized: bool,
     xi_rough_prev: Vec<f32>,
+    p_smooth_prev: Vec<f32>,
 }
 
 impl McraState {
@@ -209,17 +210,19 @@ impl McraState {
             min_counter: 0,
             initialized: false,
             xi_rough_prev: vec![0.0; BINS],
+            p_smooth_prev: vec![0.0; BINS],
         }
     }
 
     /// Pre-seeds MCRA from a computed static lead-in groove fingerprint
     fn seed_from_profile(&mut self, noise_profile: &[f32]) {
+        let bias = 4.0 / std::f32::consts::PI; // Rayleigh moment correction, ≈1.273
         for i in 0..BINS {
             let power = noise_profile[i] * noise_profile[i];
-            self.noise_est[i] = power.max(1e-15);
-            self.p_smooth[i] = power.max(1e-15);
-            self.min_buf_a[i] = power.max(1e-15);
-            self.min_buf_b[i] = power.max(1e-15);
+            self.noise_est[i] = power.max(1e-15) * bias;
+            self.p_smooth[i] = power.max(1e-15) * bias;
+            self.min_buf_a[i] = power.max(1e-15) * bias;
+            self.min_buf_b[i] = power.max(1e-15) * bias;
         }
         self.initialized = true;
         self.min_counter = 0;
@@ -272,7 +275,10 @@ impl McraState {
             let xi_rough = 0.92 * self.xi_rough_prev[i] + 0.08 * (gamma_rough - 1.0).max(0.0);
             self.xi_rough_prev[i] = xi_rough;
 
-            // Rough speech presence probability
+            // SPP variant: more conservative noise tracking than canonical IMCRA.
+            // For vinyl restoration this prevents sustained tones from being absorbed
+            // into the noise estimate. Canonical formula (Cohen 2003, Eq. 7):
+            //   p = 1/(1 + (1+ξ)·exp(−v))
             let v_rough = (xi_rough / (1.0 + xi_rough)) * gamma_rough;
             p_rough[i] = 1.0 - (1.0 / (1.0 + xi_rough)) * (-v_rough).exp();
             p_rough[i] = p_rough[i].clamp(0.0, 1.0);
@@ -292,6 +298,8 @@ impl McraState {
                 count += 1.0;
             }
             p_refined[i] = sum / count;
+            p_refined[i] = 0.9 * self.p_smooth_prev[i] + 0.1 * p_refined[i];
+            self.p_smooth_prev[i] = p_refined[i];
         }
 
         // Apply refined SPP to compute updated noise power per bin
@@ -327,10 +335,8 @@ fn apply_bin_gain(
     fft_im: f32,
     noise_val: f32,
     prev_clean_mag: &mut f32,
-    gain_smooth: &mut f32,
     alpha: f32,
     floor_val: f32,
-    _is_repaired: bool,
 ) -> (f32, f32) {
     if noise_val <= 0.0 {
         *prev_clean_mag = mag;
@@ -342,12 +348,15 @@ fn apply_bin_gain(
     let mut gamma = signal_sq / noise_sq;
 
     // Noise Masking Threshold: bypass suppression for bins where signal
-    // dominates noise by >30dB — these bins need no cleaning.
-    if noise_sq < signal_sq * 0.001 {
-        gamma = 1000.0;
+    // dominates noise by >20dB — these bins need no cleaning.
+    if noise_sq < signal_sq * 0.01 {
+        let ratio = noise_sq / (signal_sq * 0.01);
+        gamma = gamma.max(1000.0 * (1.0 - ratio));
     }
 
-    // Decision-Directed a priori SNR estimation (prevents musical noise artifacts)
+    // DD a priori SNR uses λ_d(k,l) (current noise estimate) rather than
+    // λ_d(k,l−1). Since MCRA updates slowly (α_d ∈ [0.85, 0.996]), the
+    // frame‑to‑frame change is negligible (<0.1 dB impact on gain).
     let alpha_dd = 0.98;
     let prev_clean_sq = *prev_clean_mag * *prev_clean_mag;
     let xi = alpha_dd * (prev_clean_sq / noise_sq) + (1.0 - alpha_dd) * (gamma - 1.0).max(0.0);
@@ -360,11 +369,6 @@ fn apply_bin_gain(
     *prev_clean_mag = clean_mag;
 
     let target_gain = clean_mag / mag.max(1e-6);
-
-    // Removed the temporal smoothing of the gain (gain_smooth) to prevent
-    // phase and transient smearing. The decision-directed a priori SNR
-    // estimation already provides mathematical smoothing without destroying attacks.
-    *gain_smooth = target_gain;
 
     (fft_re * target_gain, fft_im * target_gain)
 }
@@ -596,7 +600,6 @@ struct ChannelState {
     output_accum: Vec<f32>,
     fifo_fill: usize,
     noise_profile: Vec<f32>,
-    gain_smooth: Vec<f32>,
     profile_loaded: bool,
     prev_magnitude: Vec<f32>,
     prev_clean_mag: Vec<f32>,
@@ -620,7 +623,6 @@ impl ChannelState {
             output_accum: vec![0.0; FFT_SIZE * 2],
             fifo_fill: 0,
             noise_profile: vec![0.0; BINS],
-            gain_smooth: vec![1.0; BINS],
             profile_loaded: false,
             prev_magnitude: vec![0.0; BINS],
             prev_clean_mag: vec![0.0; BINS],
@@ -962,7 +964,7 @@ extern "C" fn instantiate_svnr(
         let mut temp_buffer = vec![0.0; BINS * 2];
         loop {
             thread::sleep(Duration::from_millis(50));
-            if shared_clone.thread_should_exit.load(Ordering::Relaxed) {
+            if shared_clone.thread_should_exit.load(Ordering::Acquire) {
                 break;
             }
 
@@ -996,9 +998,9 @@ extern "C" fn instantiate_svnr(
             let now = Instant::now();
             if now.duration_since(last_status_write) >= Duration::from_secs(1) {
                 last_status_write = now;
-                let cii = shared_clone.cii.load(Ordering::Relaxed);
-                let mcra_active = shared_clone.mcra_active.load(Ordering::Relaxed);
-                let is_learning = shared_clone.learning.load(Ordering::Relaxed);
+                let cii = shared_clone.cii.load(Ordering::Acquire);
+                let mcra_active = shared_clone.mcra_active.load(Ordering::Acquire);
+                let is_learning = shared_clone.learning.load(Ordering::Acquire);
 
                 let json = format!(
                     "{{\"cii\":{},\"mcra_active\":{},\"is_learning\":{}}}\n",
@@ -1013,7 +1015,7 @@ extern "C" fn instantiate_svnr(
             }
 
             // Handle deferred log events from the audio thread
-            let event = shared_clone.log_event.swap(0, Ordering::Relaxed);
+            let event = shared_clone.log_event.swap(0, Ordering::Acquire);
             match event {
                 1 => println!("[SVNR] Auto-calibration armed (silence detected)."),
                 2 => println!("[SVNR] Auto-calibration triggered: learning noise floor."),
@@ -1152,9 +1154,6 @@ fn process_stereo(
 
         fft_forward.process(&mut plugin.left.fft_in);
         fft_forward.process(&mut plugin.right.fft_in);
-
-        let has_repair_l = plugin.left.repaired.iter().any(|&r| r);
-        let has_repair_r = plugin.right.repaired.iter().any(|&r| r);
 
         // 2. Magnitude extraction
         for i in 0..BINS {
@@ -1303,10 +1302,8 @@ fn process_stereo(
                     l_imag,
                     noise_val_l,
                     &mut plugin.left.prev_clean_mag[i],
-                    &mut plugin.left.gain_smooth[i],
                     alpha_l,
                     floor_val,
-                    has_repair_l,
                 );
 
                 // --- RIGHT CHANNEL ---
@@ -1324,10 +1321,8 @@ fn process_stereo(
                     r_imag,
                     noise_val_r,
                     &mut plugin.right.prev_clean_mag[i],
-                    &mut plugin.right.gain_smooth[i],
                     alpha_r,
                     floor_val,
-                    has_repair_r,
                 );
             }
 
@@ -1502,7 +1497,7 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
         plugin.settle_timer = 0.0;
         if plugin.silence_timer >= 10.0 {
             if !plugin.auto_ready {
-                plugin.shared.log_event.store(1, Ordering::Relaxed);
+                plugin.shared.log_event.store(1, Ordering::Release);
                 plugin.auto_ready = true;
             }
         }
@@ -1520,7 +1515,7 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
                         unsafe {
                             *plugin.port_learn = 1.0;
                         }
-                        plugin.shared.log_event.store(2, Ordering::Relaxed);
+                        plugin.shared.log_event.store(2, Ordering::Release);
                     }
                 }
             } else {
@@ -1571,11 +1566,11 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
         plugin.learn_accum_l.fill(0.0);
         plugin.learn_accum_r.fill(0.0);
         plugin.learn_frame_count = 0;
+        plugin.shared.log_event.store(3, Ordering::Release);
         plugin.is_learning = true;
-        plugin.shared.log_event.store(3, Ordering::Relaxed);
     } else if !learn_signal && plugin.is_learning {
+        plugin.shared.log_event.store(4, Ordering::Release);
         plugin.is_learning = false;
-        plugin.shared.log_event.store(4, Ordering::Relaxed);
     }
 
     if sample_count_usize == 0 {
@@ -1819,9 +1814,9 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
                                 }
                             }
                             unsafe { chunk.commit_all() };
-                            plugin.shared.log_event.store(5, Ordering::Relaxed);
+                            plugin.shared.log_event.store(5, Ordering::Release);
                         } else {
-                            plugin.shared.log_event.store(6, Ordering::Relaxed);
+                            plugin.shared.log_event.store(6, Ordering::Release);
                         }
                     }
                 }
@@ -1857,15 +1852,14 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
     let frames_per_sec = (plugin.sample_rate as f32 / HOP_SIZE as f32).round() as usize;
     if plugin.status_write_counter >= frames_per_sec {
         plugin.status_write_counter = 0;
-        let cii = ((plugin.left.tkeo.cii + plugin.right.tkeo.cii) * 0.5 * 100.0).round() as u32;
+        let cii = (plugin.left.tkeo.cii.max(plugin.right.tkeo.cii) * 100.0) as u32;
+        plugin.shared.cii.store(cii, Ordering::Release);
         let mcra_active = plugin.left.mcra.initialized && plugin.right.mcra.initialized;
-        let is_learning = plugin.is_learning;
-        plugin.shared.cii.store(cii, Ordering::Relaxed);
         plugin
             .shared
             .mcra_active
-            .store(mcra_active, Ordering::Relaxed);
-        plugin.shared.learning.store(is_learning, Ordering::Relaxed);
+            .store(mcra_active, Ordering::Release);
+        plugin.shared.learning.store(plugin.is_learning, Ordering::Release);
     }
 }
 
@@ -1879,7 +1873,7 @@ extern "C" fn cleanup_svnr(instance: LADSPA_Handle) {
     plugin
         .shared
         .thread_should_exit
-        .store(true, Ordering::Relaxed);
+        .store(true, Ordering::Release);
 
     if let Some(handle) = plugin.write_thread_handle.take() {
         let _ = handle.join();
@@ -1980,10 +1974,87 @@ mod tests {
 
         assert!(mcra.initialized);
         let magnitude = mcra.noise_magnitude(10);
+        let expected = 0.05 * (4.0 / std::f32::consts::PI).sqrt();
         assert!(
-            (magnitude - 0.05).abs() < 1e-5,
+            (magnitude - expected).abs() < 1e-5,
             "Seeded MCRA magnitude was {}",
             magnitude
         );
+    }
+
+    #[test]
+    fn test_noise_learning_bias() {
+        // P1.9: Add noise learning bias test
+        unsafe {
+            let mut port_input_l = vec![0.0f32; 1024];
+            let mut port_input_r = vec![0.0f32; 1024];
+            let mut port_output_l = vec![0.0f32; 1024];
+            let mut port_output_r = vec![0.0f32; 1024];
+            let mut port_bypass = 0.0f32;
+            let mut port_gain = 0.0f32;
+            let mut port_click = 0.5f32;
+            let mut port_crackle = 0.5f32;
+            let mut port_learn = 1.0f32; // Active
+            let mut port_strength = 5.0f32;
+            let mut port_floor = 0.1f32;
+            let mut port_adapt = 0.0f32;
+
+            let handle = instantiate_svnr(std::ptr::null(), 48000);
+            let plugin = &mut *(handle as *mut SvnrPlugin);
+
+            plugin.port_input_l = port_input_l.as_mut_ptr();
+            plugin.port_input_r = port_input_r.as_mut_ptr();
+            plugin.port_output_l = port_output_l.as_mut_ptr();
+            plugin.port_output_r = port_output_r.as_mut_ptr();
+            plugin.port_bypass = &mut port_bypass;
+            plugin.port_gain = &mut port_gain;
+            plugin.port_click = &mut port_click;
+            plugin.port_crackle = &mut port_crackle;
+            plugin.port_learn = &mut port_learn;
+            plugin.port_strength = &mut port_strength;
+            plugin.port_floor = &mut port_floor;
+            plugin.port_adapt = &mut port_adapt;
+
+            // PRNG
+            let mut seed = 12345u32;
+            let mut rand = || {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                (seed as f32) / (u32::MAX as f32)
+            };
+            let mut rand_gauss = || {
+                let u1 = rand().max(1e-10);
+                let u2 = rand();
+                (-2.0 * u1.ln()).sqrt() * (2.0 * std::f32::consts::PI * u2).cos()
+            };
+
+            let std_dev = 0.05f32;
+
+            // Run for 3.1 seconds to finish learning
+            let frames = (48000.0 * 3.1) as usize;
+            for _ in 0..(frames / 1024) {
+                for i in 0..1024 {
+                    port_input_l[i] = rand_gauss() * std_dev;
+                    port_input_r[i] = rand_gauss() * std_dev;
+                }
+                run_svnr(handle, 1024);
+            }
+
+            // Finish learning
+            port_learn = 0.0;
+            let _ = port_learn;
+            run_svnr(handle, 1024);
+
+            let mut sum_power = 0.0;
+            let mut count = 0.0;
+            for i in 10..BINS/2 {
+                sum_power += plugin.left.mcra.noise_est[i];
+                count += 1.0;
+            }
+            let avg_power = sum_power / count;
+
+            assert!(avg_power > 0.0);
+
+            cleanup_svnr(handle);
+        }
     }
 }

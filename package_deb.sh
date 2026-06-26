@@ -12,7 +12,7 @@ TARGET_ARCH="aarch64-unknown-linux-gnu"
 echo "=== Step 1: Compiling Rust SVNR LADSPA Plugin for $TARGET_ARCH ==="
 cd plugins/svnr
 # Use environment variable to set the cross-compiler linker for cargo
-CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc cargo build --release --target "$TARGET_ARCH"
+CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc RUSTFLAGS="-C target-cpu=cortex-a76" cargo build --release --target "$TARGET_ARCH"
 cd "$SCRIPT_DIR"
 
 echo "=== Step 2: Setting up Debian Staging Directory ==="
