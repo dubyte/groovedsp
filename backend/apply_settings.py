@@ -7,13 +7,9 @@ import subprocess
 import time
 
 
-
-
 HOME_DIR = os.path.expanduser("~")
 CONFIG_PATH = os.path.join(HOME_DIR, ".config/groovedsp/config.json")
 OSC_INFO_PATH = os.path.join(HOME_DIR, ".config/groovedsp/osc_info.json")
-
-
 
 
 def read_config():
@@ -86,20 +82,21 @@ def apply_jack_routing(mode):
         "jack_disconnect system:capture_1 'SVNR:Input Left'",
         "jack_disconnect system:capture_2 'SVNR:Input Right'",
         "jack_disconnect 'SVNR:Output Left' system:playback_1",
-        "jack_disconnect 'SVNR:Output Right' system:playback_2"
+        "jack_disconnect 'SVNR:Output Right' system:playback_2",
     ]
     if mode == "pass-through":
-        commands.extend([
-            "jack_connect system:capture_1 system:playback_1",
-            "jack_connect system:capture_2 system:playback_2"
-        ])
+        commands.extend(
+            ["jack_connect system:capture_1 system:playback_1", "jack_connect system:capture_2 system:playback_2"]
+        )
     else:
-        commands.extend([
-            "jack_connect system:capture_1 'SVNR:Input Left'",
-            "jack_connect system:capture_2 'SVNR:Input Right'",
-            "jack_connect 'SVNR:Output Left' system:playback_1",
-            "jack_connect 'SVNR:Output Right' system:playback_2"
-        ])
+        commands.extend(
+            [
+                "jack_connect system:capture_1 'SVNR:Input Left'",
+                "jack_connect system:capture_2 'SVNR:Input Right'",
+                "jack_connect 'SVNR:Output Left' system:playback_1",
+                "jack_connect 'SVNR:Output Right' system:playback_2",
+            ]
+        )
 
     # Run all commands in a single shell invocation to minimize subprocess overhead, ignore errors for disconnects
     script = " ; ".join(f"{cmd} 2>/dev/null" if "disconnect" in cmd else cmd for cmd in commands)
@@ -126,7 +123,6 @@ def main():
 
     # Read SVNR learn state
     svnr_learn = float(config.get("svnr_learn", 0.0))
-
 
     # 1. Apply JACK connections
     apply_jack_routing(mode)
@@ -187,6 +183,7 @@ def main():
     send_osc_message(osc_port, svnr_path, "if", 6, svnr_gain)
     send_osc_message(osc_port, svnr_path, "if", 7, svnr_adapt)
     print(f"Applied Stage 2 (SVNR) settings via OSC path {svnr_path} on port {osc_port}")
+
 
 if __name__ == "__main__":
     main()

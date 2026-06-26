@@ -40,7 +40,7 @@ signal.signal(signal.SIGTERM, signal_handler)
 def main():
     global shutdown_requested
     print("Starting Carla Standalone C++ Backend (via ctypes)...")
-    
+
     try:
         if os.path.exists("/tmp/groovedsp_last_mode"):
             os.remove("/tmp/groovedsp_last_mode")
@@ -60,15 +60,13 @@ def main():
     svnr_path = os.path.join(HOME_DIR, ".ladspa/svnr.so")
     if not os.path.exists(svnr_path):
         svnr_path = "/usr/lib/ladspa/svnr.so"
-        
+
     print(f"Loading SVNR LADSPA plugin from {svnr_path}...")
     if not host.add_plugin(BINARY_NATIVE, PLUGIN_LADSPA, svnr_path, "SVNR", "svnr", 0, None, 0):
         print("Error: Failed to add SVNR LADSPA plugin. Exiting...")
         host.engine_close()
         sys.exit(1)
     host.set_active(0, True)
-
-
 
     # Idle a bit to allow ports to register and OSC server to start
     for _ in range(10):
