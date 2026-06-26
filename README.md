@@ -96,82 +96,25 @@ The pipeline processes analog audio from your turntable phono pre-amplifier, dig
 
 ---
 
-## 🚀 Installation & Setup
+## 🚀 Quick Start (One-Click Installer)
 
-### 1. OS & ALSA Base Configuration
-Install **Raspberry Pi OS Lite (64-bit)** to an SD card. Set up SSH and Wi-Fi, boot your Pi 5, and install the base audio dependencies:
-```bash
-sudo apt update && sudo apt full-upgrade -y
-sudo apt install -y jackd2 libjack-jackd2-0 git cmake build-essential alsa-utils libasound2-dev python3-pip python3-venv
-sudo usermod -a -G audio $USER
-```
-Reboot to apply the audio group privileges.
+The easiest way to turn a fresh Raspberry Pi 5 into a Groove DSP appliance is to use the automated installer script. 
 
-### 2. Disable Conflicting Audio Services
-Disable PipeWire and PulseAudio to prevent ALSA lock conflicts with JACK2:
+Connect to your Raspberry Pi via SSH and run this single command:
+
 ```bash
-systemctl --user --now disable pipewire pipewire-pulse wireplumber
-sudo systemctl disable pipewire pipewire-pulse wireplumber
+curl -sSL https://raw.githubusercontent.com/dubyte/groovedsp/main/install.sh | sudo bash
 ```
 
-### 3. Load the HiFiBerry Overlay
-Append the contents of [config.txt](config.txt) to the bottom of `/boot/firmware/config.txt`. Re-boot the Pi 5, and verify that the card is detected:
-```bash
-aplay -l
-# Should output card list showing 'sndrpihifiberry'
-```
+**What this script does automatically:**
+1. Installs the KXStudio Linux audio repositories and fetches the `carla-standalone` engine host.
+2. Modifies `/boot/firmware/config.txt` to safely disable onboard audio and initialize your HiFiBerry DAC2 ADC Pro HAT.
+3. Downloads the latest pre-compiled `.deb` package from this repository's GitHub Releases page.
+4. Installs the package, sets up the Python virtual environment, and enables the background services.
 
-### 4. Compile Carla Standalone C++ Host
-Clone and compile Carla Standalone to generate the ctypes library:
-```bash
-mkdir -p ~/Downloads/builds
-cd ~/Downloads/builds
-git clone --recursive https://github.com/falkTX/Carla.git
-cd Carla
-make NOOPT=true HAVE_HYLIA=false -j$(nproc)
-sudo make install
-```
+Once the script finishes, **reboot your Raspberry Pi**. 
 
-### 5. Install Airwindows VST2 Plugins
-Groove DSP relies on Airwindows VST2 plug-ins for transient pops and sibilance pre-processing. Create your VST folder, download the Linux AArch64 binaries, and copy them:
-```bash
-mkdir -p ~/.vst
-# Download and place 'DeCrackle.so' and 'DeBess.so' into ~/.vst/
-```
-
-### 6. Build the Rust SVNR Plugin
-Build and install the custom Surface Vinyl Noise Reduction (SVNR) LADSPA plugin:
-```bash
-cd ~/groovedsp/plugins/svnr
-cargo build --release
-mkdir -p ~/.ladspa
-cp target/release/libsvnr.so ~/.ladspa/svnr.so
-```
-
-### 7. Deploy Virtual Environment & Services
-Deploy the Flask python package dependencies:
-```bash
-cd ~/groovedsp
-python3 -m venv groovedsp-venv
-groovedsp-venv/bin/pip install Flask jack-client
-```
-
-Install and enable the systemd service configurations:
-```bash
-# 1. Main audio pipeline (system-level)
-sudo cp systemd/groovedsp.service /etc/systemd/system/
-sudo mkdir -p /etc/systemd/system/groovedsp.service.d
-sudo cp systemd/groovedsp.service.d/realtime.conf /etc/systemd/system/groovedsp.service.d/
-sudo systemctl daemon-reload
-sudo systemctl enable --now groovedsp.service
-
-# 2. Web interface dashboard (user-level)
-mkdir -p ~/.config/systemd/user/
-cp systemd/groovedsp-web.service ~/.config/systemd/user/
-loginctl enable-linger $USER
-systemctl --user daemon-reload
-systemctl --user enable --now groovedsp-web.service
-```
+When it powers back on, the Groove DSP audio pipeline and web dashboard will start automatically!
 
 ---
 
