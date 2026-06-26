@@ -937,8 +937,14 @@ extern "C" fn instantiate_svnr(
                         slice::from_raw_parts_mut(temp.as_mut_ptr() as *mut u8, temp.len() * 4)
                     };
                     if f.read_exact(bytes).is_ok() {
-                        left.noise_profile.copy_from_slice(&temp[0..BINS]);
-                        right.noise_profile.copy_from_slice(&temp[BINS..BINS * 2]);
+                        for i in 0..BINS {
+                            let mut l: f32 = temp[i];
+                            let mut r: f32 = temp[BINS + i];
+                            if l.is_nan() || l.is_infinite() { l = 0.0; }
+                            if r.is_nan() || r.is_infinite() { r = 0.0; }
+                            left.noise_profile[i] = l;
+                            right.noise_profile[i] = r;
+                        }
                         left.profile_loaded = true;
                         right.profile_loaded = true;
                         left.mcra.seed_from_profile(&left.noise_profile);
@@ -1468,7 +1474,11 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
         let in_l = unsafe { slice::from_raw_parts(plugin.port_input_l, sample_count) };
         let in_r = unsafe { slice::from_raw_parts(plugin.port_input_r, sample_count) };
         for i in 0..sample_count {
-            rms_sum += (in_l[i] * in_l[i] + in_r[i] * in_r[i]) as f64;
+            let mut l = in_l[i];
+            let mut r = in_r[i];
+            if l.is_nan() || l.is_infinite() { l = 0.0; }
+            if r.is_nan() || r.is_infinite() { r = 0.0; }
+            rms_sum += (l * l + r * r) as f64;
         }
     }
     let block_rms = ((rms_sum / (2.0 * (if sample_count > 0 { sample_count } else { 1 }) as f64))
@@ -1573,8 +1583,10 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
 
     if bypass {
         for i in 0..sample_count {
-            let val_l = in_l[i];
-            let val_r = in_r[i];
+            let mut val_l = in_l[i];
+            let mut val_r = in_r[i];
+            if val_l.is_nan() || val_l.is_infinite() { val_l = 0.0; }
+            if val_r.is_nan() || val_r.is_infinite() { val_r = 0.0; }
             out_l[i] = plugin.left.delay_line[plugin.left.delay_ptr];
             out_r[i] = plugin.right.delay_line[plugin.right.delay_ptr];
             plugin.left.delay_line[plugin.left.delay_ptr] = val_l;
@@ -1611,8 +1623,12 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
 
         // Accumulate raw input into ring buffers
         for i in 0..sample_count {
-            plugin.in_buf_l.push(in_l[i]);
-            plugin.in_buf_r.push(in_r[i]);
+            let mut val_l = in_l[i];
+            let mut val_r = in_r[i];
+            if val_l.is_nan() || val_l.is_infinite() { val_l = 0.0; }
+            if val_r.is_nan() || val_r.is_infinite() { val_r = 0.0; }
+            plugin.in_buf_l.push(val_l);
+            plugin.in_buf_r.push(val_r);
         }
 
         // Clone FFT plan Arcs once per run_svnr call (not per block) to avoid
@@ -1663,7 +1679,7 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
             let click_sense = unsafe { *plugin.port_click };
             let crackle_sense = unsafe { *plugin.port_crackle };
 
-            let tracked_min = plugin.floor_min_a.min(plugin.floor_min_b).max(0.0001);
+            let tracked_min = plugin.floor_min_a.min(plugin.floor_min_b).max(0.0001).min(0.005);
             let silence_thresh = tracked_min * 2.0;
             let signal_thresh = tracked_min * 6.0;
 
