@@ -16,7 +16,7 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::slice;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -641,6 +641,7 @@ struct SharedAtomics {
     /// 3 = learning started, 4 = learning cancelled, 5 = learning completed,
     /// 6 = fingerprint write deferred (lock contention)
     log_event: AtomicU8,
+    thread_should_exit: AtomicBool,
 }
 
 // ============================================================================
@@ -723,7 +724,8 @@ struct SvnrPlugin {
     learn_frame_count: usize,
     is_learning: bool,
 
-    write_state: Arc<(Mutex<WriteThreadState>, Condvar, Arc<SharedAtomics>)>,
+    write_prod: Option<rtrb::Producer<f32>>,
+    shared: Arc<SharedAtomics>,
     write_thread_handle: Option<thread::JoinHandle<()>>,
 
     auto_ready: bool,
@@ -924,54 +926,36 @@ extern "C" fn instantiate_svnr(
         mcra_active: AtomicBool::new(false),
         learning: AtomicBool::new(false),
         log_event: AtomicU8::new(0),
+        thread_should_exit: AtomicBool::new(false),
     });
 
-    let write_state = Arc::new((
-        Mutex::new(WriteThreadState {
-            write_buffer: vec![0.0; BINS * 2],
-            write_pending: false,
-            thread_should_exit: false,
-        }),
-        Condvar::new(),
-        Arc::clone(&shared),
-    ));
+    let (write_prod, mut write_cons) = rtrb::RingBuffer::<f32>::new(BINS * 2);
 
-    let write_state_clone = Arc::clone(&write_state);
+    let shared_clone = Arc::clone(&shared);
     let write_thread_handle = thread::spawn(move || {
-        let (lock, cvar, shared) = &*write_state_clone;
         let mut last_status_write = Instant::now();
+        let mut temp_buffer = vec![0.0; BINS * 2];
         loop {
-            let mut state = lock.lock().unwrap();
-            while !state.write_pending && !state.thread_should_exit {
-                let now = Instant::now();
-                if now.duration_since(last_status_write) >= Duration::from_secs(1) {
-                    break;
-                }
-                let timeout = Duration::from_secs(1) - now.duration_since(last_status_write);
-                let (new_state, timeout_res) = cvar.wait_timeout(state, timeout).unwrap();
-                state = new_state;
-                if timeout_res.timed_out() {
-                    break;
-                }
-            }
-            if state.thread_should_exit {
+            thread::sleep(Duration::from_millis(50));
+            if shared_clone.thread_should_exit.load(Ordering::Relaxed) {
                 break;
             }
 
-            let temp_buffer = if state.write_pending {
-                state.write_pending = false;
-                Some(state.write_buffer.clone())
-            } else {
-                None
-            };
-            drop(state);
+            if let Ok(chunk) = write_cons.read_chunk(BINS * 2) {
+                let (first, second) = chunk.as_slices();
+                let len1 = first.len();
+                temp_buffer[..len1].copy_from_slice(first);
+                if len1 < BINS * 2 {
+                    temp_buffer[len1..].copy_from_slice(second);
+                }
+                chunk.commit(BINS * 2);
 
-            if let Some(buf) = &temp_buffer {
+                // Save fingerprint
                 let f_path = get_fingerprint_path();
                 if let Ok(mut f) = File::create(&f_path) {
                     let _ = f.write_all(&FINGERPRINT_VERSION.to_le_bytes());
                     let bytes: &[u8] =
-                        unsafe { slice::from_raw_parts(buf.as_ptr() as *const u8, buf.len() * 4) };
+                        unsafe { slice::from_raw_parts(temp_buffer.as_ptr() as *const u8, temp_buffer.len() * 4) };
                     if f.write_all(bytes).is_ok() {
                         println!("[SVNR] Successfully wrote fingerprint to {}", f_path);
                     } else {
@@ -983,9 +967,9 @@ extern "C" fn instantiate_svnr(
             let now = Instant::now();
             if now.duration_since(last_status_write) >= Duration::from_secs(1) {
                 last_status_write = now;
-                let cii = shared.cii.load(Ordering::Relaxed);
-                let mcra_active = shared.mcra_active.load(Ordering::Relaxed);
-                let is_learning = shared.learning.load(Ordering::Relaxed);
+                let cii = shared_clone.cii.load(Ordering::Relaxed);
+                let mcra_active = shared_clone.mcra_active.load(Ordering::Relaxed);
+                let is_learning = shared_clone.learning.load(Ordering::Relaxed);
 
                 let json = format!(
                     "{{\"cii\":{},\"mcra_active\":{},\"is_learning\":{}}}\n",
@@ -1000,7 +984,7 @@ extern "C" fn instantiate_svnr(
             }
 
             // Handle deferred log events from the audio thread
-            let event = shared.log_event.swap(0, Ordering::Relaxed);
+            let event = shared_clone.log_event.swap(0, Ordering::Relaxed);
             match event {
                 1 => println!("[SVNR] Auto-calibration armed (silence detected)."),
                 2 => println!("[SVNR] Auto-calibration triggered: learning noise floor."),
@@ -1042,7 +1026,8 @@ extern "C" fn instantiate_svnr(
         learn_accum_r: vec![0.0; BINS],
         learn_frame_count: 0,
         is_learning: false,
-        write_state,
+        write_prod: Some(write_prod),
+        shared,
         write_thread_handle: Some(write_thread_handle),
         auto_ready: false,
         silence_timer: 0.0,
@@ -1447,7 +1432,7 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
         plugin.settle_timer = 0.0;
         if plugin.silence_timer >= 10.0 {
             if !plugin.auto_ready {
-                plugin.write_state.2.log_event.store(1, Ordering::Relaxed);
+                plugin.shared.log_event.store(1, Ordering::Relaxed);
                 plugin.auto_ready = true;
             }
         }
@@ -1465,7 +1450,7 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
                         unsafe {
                             *plugin.port_learn = 1.0;
                         }
-                        plugin.write_state.2.log_event.store(2, Ordering::Relaxed);
+                        plugin.shared.log_event.store(2, Ordering::Relaxed);
                     }
                 }
             } else {
@@ -1516,10 +1501,10 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
         plugin.learn_accum_r.fill(0.0);
         plugin.learn_frame_count = 0;
         plugin.is_learning = true;
-        plugin.write_state.2.log_event.store(3, Ordering::Relaxed);
+        plugin.shared.log_event.store(3, Ordering::Relaxed);
     } else if !learn_signal && plugin.is_learning {
         plugin.is_learning = false;
-        plugin.write_state.2.log_event.store(4, Ordering::Relaxed);
+        plugin.shared.log_event.store(4, Ordering::Relaxed);
     }
 
     let in_l = unsafe { slice::from_raw_parts(plugin.port_input_l, sample_count) };
@@ -1671,19 +1656,33 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
                     // If the writer thread holds the lock (unlikely — only during
                     // a brief buffer copy), the fingerprint write is deferred to next
                     // learning cycle rather than risking priority inversion.
-                    {
-                        let (lock, cvar, _) = &*plugin.write_state;
-                        if let Ok(mut state) = lock.try_lock() {
-                            state.write_buffer[0..BINS].copy_from_slice(&plugin.left.noise_profile);
-                            state.write_buffer[BINS..BINS * 2]
-                                .copy_from_slice(&plugin.right.noise_profile);
-                            state.write_pending = true;
-                            cvar.notify_one();
-                            plugin.write_state.2.log_event.store(5, Ordering::Relaxed);
+                    // Use wait-free SPSC ring buffer for strictly real-time safe handoff
+                    if let Some(prod) = plugin.write_prod.as_mut() {
+                        if let Ok(mut chunk) = prod.write_chunk_uninit(BINS * 2) {
+                            let (first, second) = chunk.as_mut_slices();
+                            let len1 = first.len();
+                            let first_ptr = first.as_mut_ptr() as *mut f32;
+                            let second_ptr = second.as_mut_ptr() as *mut f32;
+                            unsafe {
+                                if len1 >= BINS * 2 {
+                                    std::ptr::copy_nonoverlapping(plugin.left.noise_profile.as_ptr(), first_ptr, BINS);
+                                    std::ptr::copy_nonoverlapping(plugin.right.noise_profile.as_ptr(), first_ptr.add(BINS), BINS);
+                                } else if len1 >= BINS {
+                                    std::ptr::copy_nonoverlapping(plugin.left.noise_profile.as_ptr(), first_ptr, BINS);
+                                    let rem = len1 - BINS;
+                                    std::ptr::copy_nonoverlapping(plugin.right.noise_profile.as_ptr(), first_ptr.add(BINS), rem);
+                                    std::ptr::copy_nonoverlapping(plugin.right.noise_profile.as_ptr().add(rem), second_ptr, BINS - rem);
+                                } else {
+                                    std::ptr::copy_nonoverlapping(plugin.left.noise_profile.as_ptr(), first_ptr, len1);
+                                    let rem = BINS - len1;
+                                    std::ptr::copy_nonoverlapping(plugin.left.noise_profile.as_ptr().add(len1), second_ptr, rem);
+                                    std::ptr::copy_nonoverlapping(plugin.right.noise_profile.as_ptr(), second_ptr.add(rem), BINS);
+                                }
+                            }
+                            unsafe { chunk.commit_all() };
+                            plugin.shared.log_event.store(5, Ordering::Relaxed);
                         } else {
-                            // Lock contention — fingerprint write deferred.
-                            // Profile remains in memory; will be written on next learning cycle.
-                            plugin.write_state.2.log_event.store(6, Ordering::Relaxed);
+                            plugin.shared.log_event.store(6, Ordering::Relaxed);
                         }
                     }
                 }
@@ -1722,10 +1721,9 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
         let cii = ((plugin.left.tkeo.cii + plugin.right.tkeo.cii) * 0.5 * 100.0).round() as u32;
         let mcra_active = plugin.left.mcra.initialized && plugin.right.mcra.initialized;
         let is_learning = plugin.is_learning;
-        let (_, _, shared) = &*plugin.write_state;
-        shared.cii.store(cii, Ordering::Relaxed);
-        shared.mcra_active.store(mcra_active, Ordering::Relaxed);
-        shared.learning.store(is_learning, Ordering::Relaxed);
+        plugin.shared.cii.store(cii, Ordering::Relaxed);
+        plugin.shared.mcra_active.store(mcra_active, Ordering::Relaxed);
+        plugin.shared.learning.store(is_learning, Ordering::Relaxed);
     }
 }
 
@@ -1736,12 +1734,7 @@ extern "C" fn cleanup_svnr(instance: LADSPA_Handle) {
     let mut plugin = unsafe { Box::from_raw(instance as *mut SvnrPlugin) };
 
     // Shutdown file writer thread cleanly
-    {
-        let (lock, cvar, _) = &*plugin.write_state;
-        let mut state = lock.lock().unwrap();
-        state.thread_should_exit = true;
-        cvar.notify_one();
-    }
+        plugin.shared.thread_should_exit.store(true, Ordering::Relaxed);
 
     if let Some(handle) = plugin.write_thread_handle.take() {
         let _ = handle.join();

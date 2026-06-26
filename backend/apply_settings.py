@@ -80,24 +80,30 @@ def apply_jack_routing(mode):
         # Avoid dropping JACK connections if we are just adjusting sliders
         return
 
-    # Disconnect everything first to clear the graph
-    subprocess.run(["jack_disconnect", "system:capture_1", "system:playback_1"], stderr=subprocess.DEVNULL)
-    subprocess.run(["jack_disconnect", "system:capture_2", "system:playback_2"], stderr=subprocess.DEVNULL)
-    subprocess.run(["jack_disconnect", "system:capture_1", "SVNR:Input Left"], stderr=subprocess.DEVNULL)
-    subprocess.run(["jack_disconnect", "system:capture_2", "SVNR:Input Right"], stderr=subprocess.DEVNULL)
-    subprocess.run(["jack_disconnect", "SVNR:Output Left", "system:playback_1"], stderr=subprocess.DEVNULL)
-    subprocess.run(["jack_disconnect", "SVNR:Output Right", "system:playback_2"], stderr=subprocess.DEVNULL)
-
+    commands = [
+        "jack_disconnect system:capture_1 system:playback_1",
+        "jack_disconnect system:capture_2 system:playback_2",
+        "jack_disconnect system:capture_1 'SVNR:Input Left'",
+        "jack_disconnect system:capture_2 'SVNR:Input Right'",
+        "jack_disconnect 'SVNR:Output Left' system:playback_1",
+        "jack_disconnect 'SVNR:Output Right' system:playback_2"
+    ]
     if mode == "pass-through":
-        # Direct connection (dry bypass)
-        subprocess.run(["jack_connect", "system:capture_1", "system:playback_1"])
-        subprocess.run(["jack_connect", "system:capture_2", "system:playback_2"])
+        commands.extend([
+            "jack_connect system:capture_1 system:playback_1",
+            "jack_connect system:capture_2 system:playback_2"
+        ])
     else:
-        # Single Plugin: capture -> SVNR -> playback
-        subprocess.run(["jack_connect", "system:capture_1", "SVNR:Input Left"])
-        subprocess.run(["jack_connect", "system:capture_2", "SVNR:Input Right"])
-        subprocess.run(["jack_connect", "SVNR:Output Left", "system:playback_1"])
-        subprocess.run(["jack_connect", "SVNR:Output Right", "system:playback_2"])
+        commands.extend([
+            "jack_connect system:capture_1 'SVNR:Input Left'",
+            "jack_connect system:capture_2 'SVNR:Input Right'",
+            "jack_connect 'SVNR:Output Left' system:playback_1",
+            "jack_connect 'SVNR:Output Right' system:playback_2"
+        ])
+    
+    # Run all commands in a single shell invocation to minimize subprocess overhead, ignore errors for disconnects
+    script = " ; ".join(f"{cmd} 2>/dev/null" if "disconnect" in cmd else cmd for cmd in commands)
+    subprocess.run(["sh", "-c", script])
 
     try:
         with open(last_mode_file, "w") as f:
