@@ -7,8 +7,16 @@ import json
 
 # Add Carla frontend path to sys.path to load carla_backend
 HOME_DIR = os.path.expanduser("~")
-sys.path.append(os.path.join(HOME_DIR, "Downloads/builds/Carla/source/frontend"))
-from carla_backend import *
+CARLA_FRONTEND_PATH = os.environ.get(
+    "CARLA_FRONTEND_PATH", os.path.join(HOME_DIR, "Downloads/builds/Carla/source/frontend")
+)
+sys.path.append(CARLA_FRONTEND_PATH)
+try:
+    from carla_backend import *
+except ImportError:
+    print(f"Error: Could not import 'carla_backend' from {CARLA_FRONTEND_PATH}")
+    print("Please set the CARLA_FRONTEND_PATH environment variable to the Carla 'source/frontend' directory.")
+    sys.exit(1)
 
 CONFIG_DIR = os.path.join(HOME_DIR, ".config/groovedsp")
 OSC_INFO_PATH = os.path.join(CONFIG_DIR, "osc_info.json")

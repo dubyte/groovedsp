@@ -8,9 +8,11 @@ set -e
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &> /dev/null && pwd)
 cd "$SCRIPT_DIR"
 
-echo "=== Step 1: Compiling Rust SVNR LADSPA Plugin ==="
+TARGET_ARCH="aarch64-unknown-linux-gnu"
+echo "=== Step 1: Compiling Rust SVNR LADSPA Plugin for $TARGET_ARCH ==="
 cd plugins/svnr
-cargo build --release
+# Use environment variable to set the cross-compiler linker for cargo
+CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc cargo build --release --target "$TARGET_ARCH"
 cd "$SCRIPT_DIR"
 
 echo "=== Step 2: Setting up Debian Staging Directory ==="
@@ -25,7 +27,7 @@ mkdir -p "$STAGE_DIR/usr/share/doc/groovedsp/examples"
 
 echo "=== Step 3: Copying Binaries and Application Code ==="
 # Copy Rust compiled LADSPA library
-cp plugins/svnr/target/release/libsvnr.so "$STAGE_DIR/usr/lib/ladspa/svnr.so"
+cp plugins/svnr/target/"$TARGET_ARCH"/release/libsvnr.so "$STAGE_DIR/usr/lib/ladspa/svnr.so"
 
 # Copy python backend, requirements, and startup scripts
 cp -r backend "$STAGE_DIR/opt/groovedsp/"
@@ -114,29 +116,31 @@ fi
 mkdir -p /var/lib/groovedsp
 chown -R groovedsp:groovedsp /var/lib/groovedsp
 
-# Set up dedicated python virtual environment in /opt/groovedsp
-echo "Setting up Python virtual environment in /opt/groovedsp/venv..."
-python3 -m venv /opt/groovedsp/venv
-/opt/groovedsp/venv/bin/pip install --upgrade pip
-/opt/groovedsp/venv/bin/pip install -r /opt/groovedsp/requirements.txt
-
-# Fix file permissions for compiled assets and configurations
+# Fix file permissions for compiled assets and configurations first
 chmod -R 755 /opt/groovedsp
 chown -R groovedsp:groovedsp /opt/groovedsp
 chmod 755 /usr/lib/ladspa/svnr.so
 
-# Reload systemd configuration
+# Set up dedicated python virtual environment as the groovedsp user
+echo "Setting up Python virtual environment in /opt/groovedsp/venv..."
+su -s /bin/bash groovedsp -c "python3 -m venv /opt/groovedsp/venv"
+su -s /bin/bash groovedsp -c "/opt/groovedsp/venv/bin/pip install --no-cache-dir --upgrade pip"
+su -s /bin/bash groovedsp -c "/opt/groovedsp/venv/bin/pip install --no-cache-dir -r /opt/groovedsp/requirements.txt"
+
+# Reload systemd configuration and enable services
 systemctl daemon-reload
+systemctl enable --now groovedsp.service
+systemctl enable --now groovedsp-web.service
 
 echo ""
 echo "=========================================================="
 echo " Groove DSP 0.1.0 successfully installed!"
 echo "=========================================================="
-echo "To start the audio pipeline, run:"
-echo "  sudo systemctl enable --now groovedsp"
+echo "The audio pipeline and web dashboard services have been"
+echo "enabled and started automatically."
 echo ""
-echo "To start the web dashboard, run:"
-echo "  sudo systemctl enable --now groovedsp-web"
+echo "You can check their status with:"
+echo "  systemctl status groovedsp groovedsp-web"
 echo "=========================================================="
 EOF
 chmod 755 "$STAGE_DIR/DEBIAN/postinst"
