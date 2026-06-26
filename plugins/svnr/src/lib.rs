@@ -110,7 +110,7 @@ fn ephraim_malah_gain(xi: f32, gamma: f32) -> f32 {
     }
     let sqrt_pi_2 = 0.886226925_f32;
     let g = sqrt_pi_2 * v.sqrt() / gamma * m_v;
-    g.clamp(0.0, 1.0)
+    g.max(0.0).min(1.0)
 }
 
 // ============================================================================
@@ -162,7 +162,7 @@ impl TkeoDetector {
     }
     fn process(&mut self, x: f32) -> bool {
         // Clamp TKEO input to prevent explosive instability on corrupted samples
-        let x_clamped = x.clamp(-10.0, 10.0);
+        let x_clamped = x.max(-10.0).min(10.0);
         let y = self.hp.process(x_clamped);
         self.history[0] = self.history[1];
         self.history[1] = self.history[2];
@@ -178,7 +178,7 @@ impl TkeoDetector {
         let spike_val = if is_spike { 1.0_f32 } else { 0.0_f32 };
         self.spike_density =
             self.alpha_spike * self.spike_density + (1.0 - self.alpha_spike) * spike_val;
-        self.cii = (self.spike_density * 500.0).clamp(0.0, 1.0);
+        self.cii = (self.spike_density * 500.0).max(0.0).min(1.0);
 
         is_spike
     }
@@ -275,7 +275,7 @@ impl McraState {
             // Rough speech presence probability
             let v_rough = (xi_rough / (1.0 + xi_rough)) * gamma_rough;
             p_rough[i] = 1.0 - (1.0 / (1.0 + xi_rough)) * (-v_rough).exp();
-            p_rough[i] = p_rough[i].clamp(0.0, 1.0);
+            p_rough[i] = p_rough[i].max(0.0).min(1.0);
         }
 
         // Frequency smoothing of rough SPP -> refined SPP
