@@ -11,6 +11,7 @@ Type=simple
 User=groovedsp
 Environment="HOME=/var/lib/groovedsp"
 Environment="JACK_NO_AUDIO_RESERVATION=1"
+Environment="CARLA_FRONTEND_PATH=/home/dubyte/Downloads/builds/Carla/source/frontend"
 WorkingDirectory=/opt/groovedsp
 ExecStart=/opt/groovedsp/run.sh
 Restart=always
