@@ -5,18 +5,26 @@ import time
 import signal
 import json
 
-# Add Carla frontend path to sys.path to load carla_backend
-HOME_DIR = os.path.expanduser("~")
-CARLA_FRONTEND_PATH = os.environ.get(
-    "CARLA_FRONTEND_PATH", os.path.join(HOME_DIR, "Downloads/builds/Carla/source/frontend")
-)
-sys.path.append(CARLA_FRONTEND_PATH)
+# Attempt to load carla_backend globally first (if installed via apt/system)
 try:
     from carla_backend import *
 except ImportError:
-    print(f"Error: Could not import 'carla_backend' from {CARLA_FRONTEND_PATH}")
-    print("Please set the CARLA_FRONTEND_PATH environment variable to the Carla 'source/frontend' directory.")
-    sys.exit(1)
+    # Fallback to checking CARLA_FRONTEND_PATH environment variable for source builds
+    CARLA_FRONTEND_PATH = os.environ.get("CARLA_FRONTEND_PATH")
+    if CARLA_FRONTEND_PATH and os.path.isdir(CARLA_FRONTEND_PATH):
+        sys.path.append(CARLA_FRONTEND_PATH)
+        try:
+            from carla_backend import *
+        except ImportError:
+            print(f"Error: Could not import 'carla_backend' from {CARLA_FRONTEND_PATH}")
+            sys.exit(1)
+    else:
+        print("Error: 'carla_backend' Python module not found.")
+        print("If you compiled Carla from source, please set the CARLA_FRONTEND_PATH")
+        print("environment variable to point to the 'source/frontend' directory.")
+        sys.exit(1)
+
+HOME_DIR = os.path.expanduser("~")
 
 CONFIG_DIR = os.path.join(HOME_DIR, ".config/groovedsp")
 OSC_INFO_PATH = os.path.join(CONFIG_DIR, "osc_info.json")
