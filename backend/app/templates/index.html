@@ -864,7 +864,7 @@
                         </div>
                         <div class="text-group">
                             <span class="control-title">Restoration Engine</span>
-                            <span class="control-desc">Enable Stage 1 & 2 processing</span>
+                            <span class="control-desc">Enable SVNR processing</span>
                         </div>
                     </div>
                     <label class="switch">
@@ -1055,11 +1055,10 @@
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v20M17 5v14M22 9v6M7 7v10M2 10v4"/></svg>
                     Restoration Engine
                 </div>
-                <p>Turn this on to enable real-time vinyl restoration. Audio flows through three stages:</p>
+                <p>Turn this on to enable the real-time audio restoration pipeline. The advanced SVNR engine simultaneously performs:</p>
                 <ul>
-                    <li><strong>DeCrackle</strong> — Removes loud clicks and pops</li>
-                    <li><strong>DeBess</strong> — Tames harsh sibilance</li>
-                    <li><strong>SVNR</strong> — Reduces continuous surface noise</li>
+                    <li><strong>Crackle Detection</strong> — Surgically repairs clicks and pops</li>
+                    <li><strong>Surface Noise Reduction</strong> — Dynamically suppresses continuous vinyl hiss</li>
                 </ul>
             </div>
 
@@ -1073,21 +1072,6 @@
                     <li><strong>0-30%</strong> — Very gentle, preserves transients</li>
                     <li><strong>50%</strong> — Balanced, good for most records</li>
                     <li><strong>70-100%</strong> — Aggressive, for very noisy vinyl</li>
-                </ul>
-            </div>
-
-
-            <div class="modal-section">
-                <div class="modal-section-title">
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/></svg>
-                    Restoration Profiles
-                </div>
-                <p>Choose the algorithm preset that best matches your record's condition:</p>
-                <ul>
-                    <li><strong>Full:</strong> Full processing for noisy records. Suppresses clicks, crackles, & sibilance.</li>
-                    <li><strong>Gentle:</strong> Subtle touch-up for clean records. Light suppression preserving transients.</li>
-                    <li><strong>Clicks:</strong> Impulse removal only. Removes pops and ticks, leaves surface noise.</li>
-                    <li><strong>Noise:</strong> Surface noise reduction only. Reduces hiss and crackle, preserves transients.</li>
                 </ul>
             </div>
 
