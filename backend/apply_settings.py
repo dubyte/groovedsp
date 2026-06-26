@@ -159,11 +159,19 @@ def main():
     else:
         effective_svnr_bypass = 1.0 if mode == "pass-through" else 0.0
 
-    svnr_strength_scaled = level_pct * 10.0
-    svnr_floor = 1e-5 * cartridge_peak
+    # Strength scaling: 0-100% maps to 0.0-4.0 (previously 10.0)
+    # A strength of 4.0 provides a max alpha of 1.0 in the Rust DSP.
+    svnr_strength_scaled = level_pct * 4.0 
+    
+    # Noise floor: a tiny bit of residual noise (masking) sounds more natural.
+    # We scale from 1e-3 (high floor) down to 1e-5 (low floor) based on the slider.
+    # E.g., at 50%, the floor will be higher than at 100%.
+    residual_floor = 10.0 ** (-3.0 - (level_pct * 2.0))
+    svnr_floor = residual_floor * cartridge_peak
 
-    svnr_click = float(config.get("svnr_click", 0.5))
-    svnr_crackle = float(config.get("svnr_crackle", 0.5))
+    # Tie click and crackle sensitivity directly to the master slider if not explicitly set
+    svnr_click = float(config.get("svnr_click", level_pct))
+    svnr_crackle = float(config.get("svnr_crackle", level_pct))
     svnr_gain = float(config.get("svnr_gain", 0.0))
     svnr_adapt = float(config.get("svnr_adapt", 0.5))
 
