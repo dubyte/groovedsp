@@ -100,7 +100,7 @@ def apply_jack_routing(mode):
             "jack_connect 'SVNR:Output Left' system:playback_1",
             "jack_connect 'SVNR:Output Right' system:playback_2"
         ])
-    
+
     # Run all commands in a single shell invocation to minimize subprocess overhead, ignore errors for disconnects
     script = " ; ".join(f"{cmd} 2>/dev/null" if "disconnect" in cmd else cmd for cmd in commands)
     subprocess.run(["sh", "-c", script])
@@ -161,8 +161,8 @@ def main():
 
     # Strength scaling: 0-100% maps to 0.0-4.0 (previously 10.0)
     # A strength of 4.0 provides a max alpha of 1.0 in the Rust DSP.
-    svnr_strength_scaled = level_pct * 4.0 
-    
+    svnr_strength_scaled = level_pct * 4.0
+
     # Noise floor: a tiny bit of residual noise (masking) sounds more natural.
     # We scale from 1e-3 (high floor) down to 1e-5 (low floor) based on the slider.
     # E.g., at 50%, the floor will be higher than at 100%.
