@@ -330,7 +330,7 @@ fn apply_bin_gain(
     gain_smooth: &mut f32,
     alpha: f32,
     floor_val: f32,
-    is_repaired: bool,
+    _is_repaired: bool,
 ) -> (f32, f32) {
     if noise_val <= 0.0 {
         *prev_clean_mag = mag;
@@ -360,10 +360,13 @@ fn apply_bin_gain(
     *prev_clean_mag = clean_mag;
 
     let target_gain = clean_mag / mag.max(1e-6);
-    let alpha_gain = if is_repaired { 0.1 } else { 0.7 };
-    *gain_smooth = alpha_gain * *gain_smooth + (1.0 - alpha_gain) * target_gain;
 
-    (fft_re * *gain_smooth, fft_im * *gain_smooth)
+    // Removed the temporal smoothing of the gain (gain_smooth) to prevent
+    // phase and transient smearing. The decision-directed a priori SNR
+    // estimation already provides mathematical smoothing without destroying attacks.
+    *gain_smooth = target_gain;
+
+    (fft_re * target_gain, fft_im * target_gain)
 }
 
 #[inline]
@@ -382,9 +385,6 @@ fn apply_tkeo_repair(
     let crackle_threshold = if crackle_sense > 0.0 { 5.0 * (1.0 - crackle_sense).max(0.01) } else { f32::MAX };
 
     repaired.fill(false);
-    let mut rms_acc = 0.0_f32;
-    let mut clean_count = 0.0_f32;
-
     let mut hpf = [0.0; HOP_SIZE];
     for n in 1..HOP_SIZE {
         hpf[n] = block[n] - block[n - 1];
@@ -395,27 +395,86 @@ fn apply_tkeo_repair(
         tkeo[n] = hpf[n] * hpf[n] - hpf[n - 1] * hpf[n + 1];
     }
 
+    let mut block_mad = 1e-9_f32;
+    for n in 1..HOP_SIZE {
+        // Cap the HPF absolute value so massive clicks don't skew the noise floor estimation
+        block_mad += hpf[n].abs().min(0.01);
+    }
+    block_mad /= HOP_SIZE as f32;
+    let current_variance = block_mad * block_mad;
+
+    repaired.fill(false);
+
+    // Pass 1: Detect clicks
     for n in 1..HOP_SIZE - 1 {
-        let current_variance = if clean_count > 0.0 { (rms_acc / clean_count).max(1e-12_f32) } else { 1e-12_f32 };
         let tkeo_val = tkeo[n].abs();
         
-        if tkeo_val > click_threshold * current_variance {
+        if tkeo_val > click_threshold * current_variance && tkeo_val > 1e-5_f32 {
             repaired[n] = true;
-            let p0 = if n >= 2 { block[n - 2] } else { block[0] };
-            let p1 = block[n - 1];
-            let p2 = block[n + 1];
-            let p3 = if n + 2 < HOP_SIZE { block[n + 2] } else { block[HOP_SIZE - 1] };
-            block[n] = (-p0 + 9.0 * p1 + 9.0 * p2 - p3) / 16.0;
-        } else if tkeo_val > crackle_threshold * current_variance {
+        } else if tkeo_val > crackle_threshold * current_variance && tkeo_val > 1e-6_f32 {
             let a = block[n - 1];
             let b = block[n];
             let c = block[n + 1];
             let min = a.min(b).min(c);
             let max = a.max(b).max(c);
             block[n] = a + b + c - min - max;
+        }
+    }
+
+    // Pass 1.5: Dilate click detection (Guard Bands)
+    // Physical vinyl pops are wide, but a 15-sample guard band is too large
+    // and causes a "bath" sound due to excessive high-frequency loss.
+    // We reduce this to 3 samples to catch the immediate shoulders.
+    let mut dilated = [false; HOP_SIZE];
+    for n in 0..HOP_SIZE {
+        if repaired[n] {
+            let start = n.saturating_sub(3);
+            let end = (n + 3).min(HOP_SIZE - 1);
+            for i in start..=end {
+                dilated[i] = true;
+            }
+        }
+    }
+    repaired.copy_from_slice(&dilated);
+
+    // Pass 2: Gap-spanning Cubic Hermite Interpolation
+    // Replaces the linear interpolator which caused derivative discontinuities (transients)
+    let mut n = 1;
+    while n < HOP_SIZE - 2 {
+        if repaired[n] {
+            let start = n;
+            let mut end = n;
+            while end < HOP_SIZE - 2 && repaired[end] {
+                end += 1;
+            }
+            end -= 1; // Last corrupted sample
+
+            let val_start = block[start - 1];
+            let val_end = block[end + 1];
+            
+            // Estimate derivatives at the boundaries using finite differences
+            let m0 = if start >= 2 { block[start - 1] - block[start - 2] } else { 0.0 };
+            let m1 = if end + 2 < HOP_SIZE { block[end + 2] - block[end + 1] } else { 0.0 };
+            
+            let gap_len = (end - start + 2) as f32;
+
+            for i in start..=end {
+                let t = (i - start + 1) as f32 / gap_len;
+                let t2 = t * t;
+                let t3 = t2 * t;
+                
+                // Hermite basis functions
+                let h00 = 2.0 * t3 - 3.0 * t2 + 1.0;
+                let h10 = t3 - 2.0 * t2 + t;
+                let h01 = -2.0 * t3 + 3.0 * t2;
+                let h11 = t3 - t2;
+                
+                // Interpolate
+                block[i] = h00 * val_start + h10 * m0 * gap_len + h01 * val_end + h11 * m1 * gap_len;
+            }
+            n = end + 1;
         } else {
-            rms_acc = 0.99 * rms_acc + 0.01 * (hpf[n] * hpf[n]);
-            clean_count = 0.99 * clean_count + 0.01;
+            n += 1;
         }
     }
 }
