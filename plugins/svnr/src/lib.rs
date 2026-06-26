@@ -287,8 +287,16 @@ impl McraState {
                 sum += p_rough[i - 1];
                 count += 1.0;
             }
+            if i > 1 {
+                sum += p_rough[i - 2];
+                count += 1.0;
+            }
             if i < BINS - 1 {
                 sum += p_rough[i + 1];
+                count += 1.0;
+            }
+            if i < BINS - 2 {
+                sum += p_rough[i + 2];
                 count += 1.0;
             }
             p_refined[i] = sum / count;
@@ -299,9 +307,9 @@ impl McraState {
             let spp = p_refined[i];
 
             // Dynamic tracking freeze (continuous SPP replaces binary decision)
-            // When spp = 1.0 (music/speech active), alpha_d = 0.996 (near freeze).
+            // When spp = 1.0 (music/speech active), alpha_d = 0.999 (freeze).
             // During silence, spp = 0.0, alpha_d drops to 0.85, updating the noise floor fast.
-            let alpha_d = 0.996 * spp + 0.85 * (1.0 - spp);
+            let alpha_d = 0.999 * spp + 0.85 * (1.0 - spp);
 
             let power = magnitudes[i] * magnitudes[i];
             self.noise_est[i] = alpha_d * self.noise_est[i] + (1.0 - alpha_d) * power;
@@ -330,6 +338,7 @@ fn apply_bin_gain(
     gain_smooth: &mut f32,
     alpha: f32,
     floor_val: f32,
+    freq_hz: f32,
     _is_repaired: bool,
 ) -> (f32, f32) {
     if noise_val <= 0.0 {
@@ -348,14 +357,22 @@ fn apply_bin_gain(
     }
 
     // Decision-Directed a priori SNR estimation (prevents musical noise artifacts)
-    let alpha_dd = 0.98;
+    let alpha_dd = if freq_hz > 6000.0 {
+        0.92
+    } else if freq_hz > 2000.0 {
+        let t = (freq_hz - 2000.0) / 4000.0; // 0.0 at 2kHz, 1.0 at 6kHz
+        0.98 - t * 0.06 // 0.98 -> 0.92
+    } else {
+        0.98
+    };
     let prev_clean_sq = *prev_clean_mag * *prev_clean_mag;
     let xi = alpha_dd * (prev_clean_sq / noise_sq) + (1.0 - alpha_dd) * (gamma - 1.0).max(0.0);
 
     let em_gain_raw = ephraim_malah_gain(xi, gamma);
     let em_gain = (1.0 - (1.0 - em_gain_raw) * alpha).clamp(0.0, 1.0);
 
-    let min_floor = noise_val * floor_val * 2.0;
+    let floor_mult = if freq_hz > 4000.0 { 0.5 } else { 1.0 };
+    let min_floor = noise_val * floor_val * floor_mult;
     let clean_mag = (mag * em_gain).max(min_floor).min(mag);
     *prev_clean_mag = clean_mag;
 
@@ -1224,17 +1241,21 @@ fn process_stereo(
             // >12kHz: Air band -> 0.15x subtraction to protect extreme highs and retain brightness.
             // <200Hz: Bass band -> 0.3x subtraction to safeguard sub-bass frequencies.
             let freq_hz = (i as f32) * (plugin.sample_rate as f32) / (FFT_SIZE as f32);
-            let base_weight = if freq_hz > 2000.0 && freq_hz < 8000.0 {
-                1.5
-            } else if freq_hz >= 8000.0 && freq_hz < 12000.0 {
-                0.6
-            } else if freq_hz >= 12000.0 {
-                0.15
-            } else if freq_hz <= 200.0 {
-                0.3
-            } else {
-                1.0
+
+            let smooth_step = |freq: f32, center: f32, width: f32| -> f32 {
+                ((freq - center) / width + 0.5).clamp(0.0, 1.0)
             };
+
+            let bass_to_mid = smooth_step(freq_hz, 200.0, 200.0);
+            let mid_to_crackle = smooth_step(freq_hz, 2000.0, 400.0);
+            let crackle_to_hiss = smooth_step(freq_hz, 8000.0, 400.0);
+            let hiss_to_air = smooth_step(freq_hz, 12000.0, 400.0);
+
+            let base_weight = 0.3 * (1.0 - bass_to_mid)
+                + 1.0 * bass_to_mid * (1.0 - mid_to_crackle)
+                + 1.5 * mid_to_crackle * (1.0 - crackle_to_hiss)
+                + 0.6 * crackle_to_hiss * (1.0 - hiss_to_air)
+                + 0.15 * hiss_to_air;
 
             // Dynamic Silence Gating: when music stops (gate_factor -> 1.0),
             // protection weights interpolate to 1.0 to fully mute residual hiss.
@@ -1248,23 +1269,18 @@ fn process_stereo(
             let high_freq_boost_l = 1.5 + cii_l * 1.0;
             let high_freq_boost_r = 1.5 + cii_r * 1.0;
 
-            let band_weight_l = if freq_hz < 500.0 {
-                0.2
-            } else if freq_hz < 4000.0 {
-                0.7
-            } else {
-                high_freq_boost_l
-            };
-            let band_weight_r = if freq_hz < 500.0 {
-                0.2
-            } else if freq_hz < 4000.0 {
-                0.7
-            } else {
-                high_freq_boost_r
-            };
+            let low_to_mid = smooth_step(freq_hz, 500.0, 300.0);
+            let mid_to_high = smooth_step(freq_hz, 4000.0, 600.0);
 
-            let alpha_l = (strength_l * 0.25 * band_weight_l * freq_weight).min(1.0);
-            let alpha_r = (strength_r * 0.25 * band_weight_r * freq_weight).min(1.0);
+            let band_weight_l = 0.2 * (1.0 - low_to_mid)
+                + 0.7 * low_to_mid * (1.0 - mid_to_high)
+                + high_freq_boost_l * mid_to_high;
+            let band_weight_r = 0.2 * (1.0 - low_to_mid)
+                + 0.7 * low_to_mid * (1.0 - mid_to_high)
+                + high_freq_boost_r * mid_to_high;
+
+            let alpha_l = (strength_l * 0.25 * band_weight_l * freq_weight).clamp(0.0, 0.65);
+            let alpha_r = (strength_r * 0.25 * band_weight_r * freq_weight).clamp(0.0, 0.65);
 
             let mut out_l_re = l_real;
             let mut out_l_im = l_imag;
@@ -1293,6 +1309,7 @@ fn process_stereo(
                     &mut plugin.left.gain_smooth[i],
                     alpha_l,
                     floor_val,
+                    freq_hz,
                     has_repair_l,
                 );
 
@@ -1314,6 +1331,7 @@ fn process_stereo(
                     &mut plugin.right.gain_smooth[i],
                     alpha_r,
                     floor_val,
+                    freq_hz,
                     has_repair_r,
                 );
             }
