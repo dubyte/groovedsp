@@ -770,6 +770,7 @@ struct SvnrPlugin {
     floor_min_a: f32,
     floor_min_b: f32,
     floor_timer: f32,
+    env_rms: f32,
 
     fft_forward: Arc<dyn rustfft::Fft<f32>>,
     fft_inverse: Arc<dyn rustfft::Fft<f32>>,
@@ -1080,6 +1081,7 @@ extern "C" fn instantiate_svnr(
         floor_min_a: 1.0,
         floor_min_b: 1.0,
         floor_timer: 0.0,
+        env_rms: 0.0,
         fft_forward,
         fft_inverse,
         status_write_counter: 0,
@@ -1469,11 +1471,11 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
 
     // Calculate RMS of incoming block to drive auto-calibration trigger
     let mut rms_sum = 0.0;
-    let sample_count = sample_count as usize;
-    if sample_count > 0 {
-        let in_l = unsafe { slice::from_raw_parts(plugin.port_input_l, sample_count) };
-        let in_r = unsafe { slice::from_raw_parts(plugin.port_input_r, sample_count) };
-        for i in 0..sample_count {
+    let sample_count_usize = sample_count as usize;
+    if sample_count_usize > 0 {
+        let in_l = unsafe { slice::from_raw_parts(plugin.port_input_l, sample_count_usize) };
+        let in_r = unsafe { slice::from_raw_parts(plugin.port_input_r, sample_count_usize) };
+        for i in 0..sample_count_usize {
             let mut l = in_l[i];
             let mut r = in_r[i];
             if l.is_nan() || l.is_infinite() { l = 0.0; }
@@ -1481,9 +1483,17 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
             rms_sum += (l * l + r * r) as f64;
         }
     }
-    let block_rms = ((rms_sum / (2.0 * (if sample_count > 0 { sample_count } else { 1 }) as f64))
+    let block_rms = ((rms_sum / (2.0 * (if sample_count_usize > 0 { sample_count_usize } else { 1 }) as f64))
         as f32)
         .sqrt();
+
+    // Fast attack, slow release RMS envelope (approx 100ms release)
+    if block_rms > plugin.env_rms {
+        plugin.env_rms = block_rms;
+    } else {
+        plugin.env_rms = plugin.env_rms * 0.95 + block_rms * 0.05;
+    }
+    let env_rms = plugin.env_rms;
 
     // Auto-calibration state machine:
     // 1. Detects continuous silence for 10s (lead-in setup).
@@ -1534,15 +1544,15 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
 
     // 5-second minimum RMS tracking for adaptive noise floor
     plugin.floor_timer += block_duration;
-    if block_rms > 0.0001 {
+    if env_rms > 0.0001 {
         // ignore perfect silence (ADC off)
-        if block_rms < plugin.floor_min_b {
-            plugin.floor_min_b = block_rms;
+        if env_rms < plugin.floor_min_b {
+            plugin.floor_min_b = env_rms;
         }
     }
     if plugin.floor_timer >= 2.5 {
         plugin.floor_min_a = plugin.floor_min_b;
-        plugin.floor_min_b = block_rms.max(0.0001);
+        plugin.floor_min_b = env_rms.max(0.0001);
         plugin.floor_timer = 0.0;
     }
 
@@ -1568,7 +1578,7 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
     if learn_signal && !plugin.is_learning {
         plugin.learn_accum_l.fill(0.0);
         plugin.learn_accum_r.fill(0.0);
-        plugin.learn_frame_count = 0;
+            plugin.learn_frame_count = 0;
         plugin.is_learning = true;
         plugin.shared.log_event.store(3, Ordering::Relaxed);
     } else if !learn_signal && plugin.is_learning {
@@ -1576,13 +1586,17 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
         plugin.shared.log_event.store(4, Ordering::Relaxed);
     }
 
-    let in_l = unsafe { slice::from_raw_parts(plugin.port_input_l, sample_count) };
-    let in_r = unsafe { slice::from_raw_parts(plugin.port_input_r, sample_count) };
-    let out_l = unsafe { slice::from_raw_parts_mut(plugin.port_output_l, sample_count) };
-    let out_r = unsafe { slice::from_raw_parts_mut(plugin.port_output_r, sample_count) };
+    if sample_count_usize == 0 {
+        return;
+    }
+
+    let in_l = unsafe { slice::from_raw_parts(plugin.port_input_l, sample_count_usize) };
+    let in_r = unsafe { slice::from_raw_parts(plugin.port_input_r, sample_count_usize) };
+    let out_l = unsafe { slice::from_raw_parts_mut(plugin.port_output_l, sample_count_usize) };
+    let out_r = unsafe { slice::from_raw_parts_mut(plugin.port_output_r, sample_count_usize) };
 
     if bypass {
-        for i in 0..sample_count {
+        for i in 0..sample_count_usize {
             let mut val_l = in_l[i];
             let mut val_r = in_r[i];
             if val_l.is_nan() || val_l.is_infinite() { val_l = 0.0; }
@@ -1609,20 +1623,20 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
         // Emit as many processed samples as the host requested
         // We MUST pop from out_buf BEFORE pushing to in_buf to guarantee constant buffering latency
         // of exactly HOP_SIZE, regardless of sample_count.
-        let out_count = sample_count
+        let out_count = sample_count_usize
             .min(plugin.out_buf_l.len())
             .min(plugin.out_buf_r.len());
         for i in 0..out_count {
             out_l[i] = plugin.out_buf_l.pop().unwrap();
             out_r[i] = plugin.out_buf_r.pop().unwrap();
         }
-        for i in out_count..sample_count {
+        for i in out_count..sample_count_usize {
             out_l[i] = 0.0;
             out_r[i] = 0.0;
         }
 
         // Accumulate raw input into ring buffers
-        for i in 0..sample_count {
+        for i in 0..sample_count_usize {
             let mut val_l = in_l[i];
             let mut val_r = in_r[i];
             if val_l.is_nan() || val_l.is_infinite() { val_l = 0.0; }
@@ -1683,13 +1697,13 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
             let silence_thresh = tracked_min * 2.0;
             let signal_thresh = tracked_min * 6.0;
 
-            let gate_factor = if block_rms < silence_thresh {
+            let gate_factor = if env_rms < silence_thresh {
                 1.0
-            } else if block_rms > signal_thresh {
+            } else if env_rms > signal_thresh {
                 0.0
             } else {
                 let range = signal_thresh - silence_thresh;
-                ((signal_thresh - block_rms) / range).max(0.0).min(1.0)
+                ((signal_thresh - env_rms) / range).max(0.0).min(1.0)
             };
 
             process_stereo(
@@ -1813,7 +1827,7 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
         // (out_buf popping was moved to the top of the processing block)
 
         // Keep bypass delay line fed with dry signal for seamless mode switches
-        for i in 0..sample_count {
+        for i in 0..sample_count_usize {
             let val_l = in_l[i];
             let val_r = in_r[i];
             plugin.left.delay_line[plugin.left.delay_ptr] = val_l;
@@ -1828,7 +1842,7 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
     let gain_db = unsafe { *plugin.port_gain };
     let linear_gain = 10.0_f32.powf(gain_db / 20.0);
     if (linear_gain - 1.0).abs() > 0.001 {
-        for i in 0..sample_count {
+        for i in 0..sample_count_usize {
             out_l[i] *= linear_gain;
             out_r[i] *= linear_gain;
         }
