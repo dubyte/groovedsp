@@ -110,7 +110,7 @@ fn ephraim_malah_gain(xi: f32, gamma: f32) -> f32 {
     }
     let sqrt_pi_2 = 0.886226925_f32;
     let g = sqrt_pi_2 * v.sqrt() / gamma * m_v;
-    g.max(0.0).min(1.0)
+    g.clamp(0.0, 1.0)
 }
 
 // ============================================================================
@@ -162,7 +162,7 @@ impl TkeoDetector {
     }
     fn process(&mut self, x: f32) -> bool {
         // Clamp TKEO input to prevent explosive instability on corrupted samples
-        let x_clamped = x.max(-10.0).min(10.0);
+        let x_clamped = x.clamp(-10.0, 10.0);
         let y = self.hp.process(x_clamped);
         self.history[0] = self.history[1];
         self.history[1] = self.history[2];
@@ -178,7 +178,7 @@ impl TkeoDetector {
         let spike_val = if is_spike { 1.0_f32 } else { 0.0_f32 };
         self.spike_density =
             self.alpha_spike * self.spike_density + (1.0 - self.alpha_spike) * spike_val;
-        self.cii = (self.spike_density * 500.0).max(0.0).min(1.0);
+        self.cii = (self.spike_density * 500.0).clamp(0.0, 1.0);
 
         is_spike
     }
@@ -275,7 +275,7 @@ impl McraState {
             // Rough speech presence probability
             let v_rough = (xi_rough / (1.0 + xi_rough)) * gamma_rough;
             p_rough[i] = 1.0 - (1.0 / (1.0 + xi_rough)) * (-v_rough).exp();
-            p_rough[i] = p_rough[i].max(0.0).min(1.0);
+            p_rough[i] = p_rough[i].clamp(0.0, 1.0);
         }
 
         // Frequency smoothing of rough SPP -> refined SPP
@@ -353,7 +353,7 @@ fn apply_bin_gain(
     let xi = alpha_dd * (prev_clean_sq / noise_sq) + (1.0 - alpha_dd) * (gamma - 1.0).max(0.0);
 
     let em_gain_raw = ephraim_malah_gain(xi, gamma);
-    let em_gain = (1.0 - (1.0 - em_gain_raw) * alpha).max(0.0).min(1.0);
+    let em_gain = (1.0 - (1.0 - em_gain_raw) * alpha).clamp(0.0, 1.0);
 
     let min_floor = noise_val * floor_val;
     let clean_mag = (mag * em_gain).max(min_floor).min(mag);
@@ -1230,21 +1230,17 @@ fn process_stereo(
             // >12kHz: Air band -> 0.15x subtraction to protect extreme highs and retain brightness.
             // <200Hz: Bass band -> 0.3x subtraction to safeguard sub-bass frequencies.
             let freq_hz = (i as f32) * (plugin.sample_rate as f32) / (FFT_SIZE as f32);
-
-            let smooth_step = |freq: f32, center: f32, width: f32| -> f32 {
-                ((freq - center) / width + 0.5).max(0.0).min(1.0)
+            let base_weight = if freq_hz > 2000.0 && freq_hz < 8000.0 {
+                1.5
+            } else if freq_hz >= 8000.0 && freq_hz < 12000.0 {
+                0.6
+            } else if freq_hz >= 12000.0 {
+                0.15
+            } else if freq_hz <= 200.0 {
+                0.3
+            } else {
+                1.0
             };
-
-            let bass_to_mid = smooth_step(freq_hz, 200.0, 200.0);
-            let mid_to_crackle = smooth_step(freq_hz, 2000.0, 400.0);
-            let crackle_to_hiss = smooth_step(freq_hz, 8000.0, 400.0);
-            let hiss_to_air = smooth_step(freq_hz, 12000.0, 400.0);
-
-            let base_weight = 0.3 * (1.0 - bass_to_mid)
-                + 1.0 * bass_to_mid * (1.0 - mid_to_crackle)
-                + 1.5 * mid_to_crackle * (1.0 - crackle_to_hiss)
-                + 0.6 * crackle_to_hiss * (1.0 - hiss_to_air)
-                + 0.15 * hiss_to_air;
 
             // Dynamic Silence Gating: when music stops (gate_factor -> 1.0),
             // protection weights interpolate to 1.0 to fully mute residual hiss.
@@ -1258,15 +1254,20 @@ fn process_stereo(
             let high_freq_boost_l = 1.5 + cii_l * 1.0;
             let high_freq_boost_r = 1.5 + cii_r * 1.0;
 
-            let low_to_mid = smooth_step(freq_hz, 500.0, 300.0);
-            let mid_to_high = smooth_step(freq_hz, 4000.0, 600.0);
-
-            let band_weight_l = 0.2 * (1.0 - low_to_mid)
-                + 0.7 * low_to_mid * (1.0 - mid_to_high)
-                + high_freq_boost_l * mid_to_high;
-            let band_weight_r = 0.2 * (1.0 - low_to_mid)
-                + 0.7 * low_to_mid * (1.0 - mid_to_high)
-                + high_freq_boost_r * mid_to_high;
+            let band_weight_l = if freq_hz < 500.0 {
+                0.2
+            } else if freq_hz < 4000.0 {
+                0.7
+            } else {
+                high_freq_boost_l
+            };
+            let band_weight_r = if freq_hz < 500.0 {
+                0.2
+            } else if freq_hz < 4000.0 {
+                0.7
+            } else {
+                high_freq_boost_r
+            };
 
             let alpha_l = (strength_l * 0.25 * band_weight_l * freq_weight).max(0.0).min(1.0);
             let alpha_r = (strength_r * 0.25 * band_weight_r * freq_weight).max(0.0).min(1.0);
