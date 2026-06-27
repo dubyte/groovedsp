@@ -53,7 +53,7 @@ def read_config():
         "svnr_crackle": 0.5,
         "svnr_gain": 0.0,
         "svnr_adapt": 0.5,
-        "pga_gain": 0,
+        "pga_gain_db": -12.0,
     }
 
 
@@ -218,7 +218,7 @@ def index():
         "mcra_active": live["mcra_active"],
         "is_learning_live": live["is_learning_live"],
         "xrun_count": get_xrun_count(),
-        "pga_gain": config.get("pga_gain", 0),
+        "pga_gain_db": config.get("pga_gain_db", -12.0),
     }
     return render_template("index.html", status=status)
 
@@ -415,7 +415,7 @@ def reset_defaults():
         "svnr_crackle": 0.5,
         "svnr_gain": 0.0,
         "svnr_adapt": 0.5,
-        "pga_gain": 0,
+        "pga_gain_db": -12.0,
     }
     write_config(DEFAULT_CONFIG)
     success = run_apply_settings()
@@ -463,6 +463,6 @@ def status():
             "mcra_active": live["mcra_active"],
             "is_learning_live": live["is_learning_live"],
             "xrun_count": get_xrun_count(),
-            "pga_gain": config.get("pga_gain", 0),
+            "pga_gain_db": config.get("pga_gain_db", -12.0),
         }
     )

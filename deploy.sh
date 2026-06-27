@@ -116,7 +116,7 @@ sudo -v  # pre-validate sudo
 # ---- compile Rust plugin ----
 echo -e "${BLUE}Compiling SVNR LADSPA plugin...${NC}"
 cd ~/groovedsp/plugins/svnr
-cargo build --release
+RUSTFLAGS="-C target-cpu=cortex-a76" cargo build --release
 
 echo -e "${BLUE}Installing plugin...${NC}"
 sudo mkdir -p /usr/lib/ladspa

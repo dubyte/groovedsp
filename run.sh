@@ -43,10 +43,14 @@ while true; do
     # Only run these amixer commands if a HiFiBerry card is targeted.
     if [[ "$AUDIO_CARD_PATTERN" == *"hifiberry"* ]]; then
         CONFIG_PATH="$HOME/.config/groovedsp/config.json"
-        PGA_GAIN_VAL=$(python3 -c "import json; print(int(json.load(open('$CONFIG_PATH')).get('pga_gain', 0)))" 2>/dev/null || echo "0")
-        echo "Setting PGA input gain to ${PGA_GAIN_VAL}..."
-        amixer -c $CARD_NUM cset name='PGA Gain Left' $PGA_GAIN_VAL > /dev/null 2>&1 || true
-        amixer -c $CARD_NUM cset name='PGA Gain Right' $PGA_GAIN_VAL > /dev/null 2>&1 || true
+        # Read pga_gain_db from config (dB value, default -12.0).
+        # HiFiBerry DAC+ADC Pro PGA range: -12.0 to +40.0 dB in 0.5 dB steps.
+        # Map dB to amixer enum index: index = (dB + 12.0) * 2
+        PGA_GAIN_DB=$(python3 -c "import json; print(json.load(open('$CONFIG_PATH')).get('pga_gain_db', -12.0))" 2>/dev/null || echo "-12.0")
+        PGA_GAIN_IDX=$(python3 -c "print(int(($PGA_GAIN_DB + 12.0) * 2))" 2>/dev/null || echo "0")
+        echo "Setting PGA input gain to ${PGA_GAIN_DB} dB (amixer index ${PGA_GAIN_IDX})..."
+        amixer -c $CARD_NUM cset name='PGA Gain Left' $PGA_GAIN_IDX > /dev/null 2>&1 || true
+        amixer -c $CARD_NUM cset name='PGA Gain Right' $PGA_GAIN_IDX > /dev/null 2>&1 || true
 
         # Set ADC digital capture volume to 0dB (unattenuated pass-through).
         # Scale: min=0=-12dB, step=0.5dB, max=104=+40dB. Value 24 = 0dB.
@@ -116,19 +120,6 @@ while true; do
     echo "Applying runtime routing and plugin settings..."
     if [ -f "$SCRIPT_DIR/backend/apply_settings.py" ]; then
         python3 "$SCRIPT_DIR/backend/apply_settings.py" || true
-    else
-        # Fallback if apply_settings.py is missing
-        CLIENT_NAME=$(jack_lsp | grep -m1 -o -E "${PLUGIN_NAME}[A-Za-z0-9_-]*")
-        if [ -n "$CLIENT_NAME" ]; then
-            CAP1=$(jack_lsp | grep -m1 -E "system:capture_(1|left|L|.*_1)")
-            CAP2=$(jack_lsp | grep -m1 -E "system:capture_(2|right|R|.*_2)")
-            PB1=$(jack_lsp | grep -m1 -E "system:playback_(1|left|L|.*_1)")
-            PB2=$(jack_lsp | grep -m1 -E "system:playback_(2|right|R|.*_2)")
-            [ -n "$CAP1" ] && jack_connect "$CAP1" "${CLIENT_NAME}:input_1" || true
-            [ -n "$CAP2" ] && jack_connect "$CAP2" "${CLIENT_NAME}:input_2" || true
-            [ -n "$PB1" ] && jack_connect "${CLIENT_NAME}:output_1" "$PB1" || true
-            [ -n "$PB2" ] && jack_connect "${CLIENT_NAME}:output_2" "$PB2" || true
-        fi
     fi
 
     echo "Pipeline active. Ready for vinyl playback."

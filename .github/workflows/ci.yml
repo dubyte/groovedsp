@@ -101,6 +101,14 @@ jobs:
           path: groovedsp.deb
           retention-days: 7
 
+      - name: ARM64 Binary Smoke Test
+        run: |
+          sudo apt-get install -y qemu-user-static binutils-aarch64-linux-gnu
+          echo "Verifying ELF class and machine..."
+          aarch64-linux-gnu-readelf -h plugins/svnr/target/aarch64-unknown-linux-gnu/release/libsvnr.so | grep -E "Class:|Machine:"
+          echo "Verifying LADSPA symbol export..."
+          aarch64-linux-gnu-objdump -T plugins/svnr/target/aarch64-unknown-linux-gnu/release/libsvnr.so | grep ladspa_descriptor
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         if: startsWith(github.ref, 'refs/tags/')

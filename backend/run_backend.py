@@ -63,8 +63,13 @@ def main():
     except Exception as e:
         print(f"Warning: could not remove last_mode file: {e}")
 
-    # Initialize standalone host
-    host = CarlaHostDLL("/usr/local/lib/carla/libcarla_standalone2.so", False)
+    # Initialize standalone host — try bundled path first, fall back to system path
+    bundled_lib = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib", "libcarla_standalone2.so")
+    if os.path.exists(bundled_lib):
+        carla_lib = bundled_lib
+    else:
+        carla_lib = "/usr/local/lib/carla/libcarla_standalone2.so"
+    host = CarlaHostDLL(carla_lib, False)
 
     # Read configuration for plugin selection
     engine_name = "GrooveDSP"

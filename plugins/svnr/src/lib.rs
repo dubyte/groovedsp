@@ -47,6 +47,9 @@ const FINGERPRINT_VERSION: u32 = 2;
 // A half-window of 47 frames represents a ~0.5-second observation window.
 // ============================================================================
 const MCRA_HALF_WINDOW: usize = 47;
+
+// Static sqrt-Hann COLA window — computed once, shared across all plugin instances.
+static WINDOW: OnceLock<Vec<f32>> = OnceLock::new();
 const MCRA_ALPHA_S: f32 = 0.92; // Power spectrum recursive smoothing factor
 const MCRA_DELTA: f32 = 2.5; // Signal presence decision threshold (ratio)
 const MCRA_ALPHA_D_SLOW: f32 = 1.0; // FREEZE tracking (alpha = 1.0) when music is detected
@@ -888,11 +891,15 @@ extern "C" fn instantiate_svnr(
     let mut right = ChannelState::new(sample_rate as u32, lookahead_samples);
 
     // Sine Window setup (satisfies constant-overlap-add constraint perfectly)
-    let mut window = vec![0.0; FFT_SIZE];
-    for i in 0..FFT_SIZE {
-        let w = 0.5 * (1.0 - ((2.0 * std::f32::consts::PI * i as f32) / (FFT_SIZE as f32)).cos());
-        window[i] = w.sqrt();
-    }
+    // Reuses a single static allocation — computed once, cloned per instance.
+    let window = WINDOW.get_or_init(|| {
+        let mut w = vec![0.0; FFT_SIZE];
+        for i in 0..FFT_SIZE {
+            let val = 0.5 * (1.0 - ((2.0 * std::f32::consts::PI * i as f32) / (FFT_SIZE as f32)).cos());
+            w[i] = val.sqrt();
+        }
+        w
+    }).clone();
 
     // Attempt to restore noise fingerprint baseline from XDG config directory
     if let Ok(mut f) = File::open(get_fingerprint_path()) {
