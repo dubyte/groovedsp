@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [2.1.1] - 2026-06-27
+
+### Fixed
+
+- **Bypass dims all controls** — fine-tuning sliders, Learn Noise, and Auto-Calibrate now properly
+  gray out when the engine is in pass-through mode.
+- **Help modal** — added descriptions for all four fine-tuning sliders (Click Sensitivity,
+  Crackle Suppression, Output Gain, Noise Adapt Rate).
+
+### Changed
+
+- **Cargo.toml** — crate version bumped to 2.1.0 to match project release.
+
 ## [2.1.0] - 2026-06-26
 
 ### Added

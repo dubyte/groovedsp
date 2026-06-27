@@ -102,7 +102,7 @@ cp systemd/groovedsp.service.d/realtime.conf "$STAGE_DIR/etc/systemd/system/groo
 echo "=== Step 5: Generating Debian Control File ==="
 cat << 'EOF' > "$STAGE_DIR/DEBIAN/control"
 Package: groovedsp
-Version: 2.1.0
+Version: 2.1.1
 Section: sound
 Priority: optional
 Maintainer: Sinuhe Tellez <dubyte@gmail.com>

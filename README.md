@@ -123,7 +123,7 @@ The easiest way to turn a fresh Raspberry Pi 5 into a Groove DSP appliance is to
 Connect to your Raspberry Pi via SSH and run this single command:
 
 ```bash
-curl -sSL https://raw.githubusercontent.com/dubyte/groovedsp/v2.1.0/install.sh | sudo bash
+curl -sSL https://raw.githubusercontent.com/dubyte/groovedsp/v2.1.1/install.sh | sudo bash
 ```
 
 **What this script does:**
