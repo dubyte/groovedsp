@@ -12,10 +12,14 @@ TARGET_ARCH="aarch64-unknown-linux-gnu"
 echo "=== Step 1: Compiling Rust SVNR LADSPA Plugin for $TARGET_ARCH ==="
 cd plugins/svnr
 # Use environment variable to set the cross-compiler linker for cargo
-CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc cargo build --release --target "$TARGET_ARCH"
+CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc RUSTFLAGS="-C target-cpu=cortex-a76" cargo build --release --target "$TARGET_ARCH"
 cd "$SCRIPT_DIR"
 
-echo "=== Step 2: Setting up Debian Staging Directory ==="
+echo "=== Step 2: Building Carla Standalone for $TARGET_ARCH ==="
+chmod +x "$SCRIPT_DIR/scripts/build_carla.sh"
+"$SCRIPT_DIR/scripts/build_carla.sh"
+
+echo "=== Step 3: Setting up Debian Staging Directory ==="
 STAGE_DIR="build_deb"
 rm -rf "$STAGE_DIR"
 mkdir -p "$STAGE_DIR/DEBIAN"
@@ -23,11 +27,16 @@ mkdir -p "$STAGE_DIR/usr/lib/ladspa"
 mkdir -p "$STAGE_DIR/opt/groovedsp"
 mkdir -p "$STAGE_DIR/lib/systemd/system"
 mkdir -p "$STAGE_DIR/etc/systemd/system/groovedsp.service.d"
-mkdir -p "$STAGE_DIR/usr/share/doc/groovedsp/examples"
+mkdir -p "$STAGE_DIR/opt/groovedsp/lib"
+mkdir -p "$STAGE_DIR/opt/groovedsp/frontend"
 
-echo "=== Step 3: Copying Binaries and Application Code ==="
+echo "=== Step 4: Copying Binaries and Application Code ==="
 # Copy Rust compiled LADSPA library
 cp plugins/svnr/target/"$TARGET_ARCH"/release/libsvnr.so "$STAGE_DIR/usr/lib/ladspa/svnr.so"
+
+# Copy Carla standalone (cross-compiled for aarch64)
+cp "$SCRIPT_DIR/build_carla/lib/libcarla_standalone2.so" "$STAGE_DIR/opt/groovedsp/lib/"
+cp -r "$SCRIPT_DIR/build_carla/frontend/"* "$STAGE_DIR/opt/groovedsp/frontend/"
 
 # Copy python backend, requirements, and startup scripts
 cp -r backend "$STAGE_DIR/opt/groovedsp/"
@@ -51,6 +60,8 @@ Wants=sound.target
 Type=simple
 User=groovedsp
 Environment="HOME=/var/lib/groovedsp"
+Environment="CARLA_FRONTEND_PATH=/opt/groovedsp/frontend"
+Environment="LD_LIBRARY_PATH=/opt/groovedsp/lib"
 Environment="JACK_NO_AUDIO_RESERVATION=1"
 WorkingDirectory=/opt/groovedsp
 ExecStart=/opt/groovedsp/run.sh
@@ -85,18 +96,18 @@ cp systemd/groovedsp.service.d/realtime.conf "$STAGE_DIR/etc/systemd/system/groo
 echo "=== Step 5: Generating Debian Control File ==="
 cat << 'EOF' > "$STAGE_DIR/DEBIAN/control"
 Package: groovedsp
-Version: 0.1.0
+Version: 0.2.0
 Section: sound
 Priority: optional
 Maintainer: Sinuhe Tellez <dubyte@gmail.com>
 Architecture: arm64
-Depends: jackd2, libjack-jackd2-0, python3, python3-pip, python3-venv, alsa-utils
+Depends: jackd2, libjack-jackd2-0, python3, python3-pip, python3-venv, alsa-utils, libsndfile1
 Description: Headless real-time vinyl restoration appliance
  Groove DSP is a real-time, low-latency audio restoration system
  designed for the Raspberry Pi 5 with a HiFiBerry DAC2 ADC Pro.
- It features transient de-clicking, sibilance reduction, and
- surface noise reduction using an Ephraim-Malah MMSE estimator
- written in Rust.
+ It includes a bundled Carla standalone host (cross-compiled for
+ aarch64), a Rust LADSPA plugin (Ephraim-Malah MMSE estimator),
+ and a Flask web dashboard.
 EOF
 
 echo "=== Step 6: Creating Post-Installation Script ==="

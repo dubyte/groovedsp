@@ -21,10 +21,9 @@ AUDIO_CARD_PATTERN=${AUDIO_CARD_PATTERN:-"hifiberry\|sndrpihifiberry"}
 
 cleanup() {
     echo "Cleaning up audio pipeline..."
-    kill $PLUGIN_PID $JACK_PID 2>/dev/null || true
+    kill $PLUGIN_PID $JACK_PID $XRUN_MON_PID 2>/dev/null || true
+    pkill -9 -P $XRUN_MON_PID 2>/dev/null || true
     pkill -9 -f "svnr\.so" 2>/dev/null || true
-    pkill -9 carla-bridge-native 2>/dev/null || true
-    pkill -9 carla-single 2>/dev/null || true
     pkill -9 -f run_backend.py 2>/dev/null || true
     wait
     exit 0
@@ -37,30 +36,47 @@ while true; do
         sleep 2
     done
     echo "Card found."
+    CARD_NUM=$(aplay -l | grep -B1 "$AUDIO_CARD_PATTERN" | tail -1 | grep -oP 'card \K[0-9]+' || echo "0")
 
     # Set PGA input gain to -12dB to prevent ADC clipping.
     # The native SVNR algorithm expects roughly -18 to -12 dBFS RMS.
     # Only run these amixer commands if a HiFiBerry card is targeted.
     if [[ "$AUDIO_CARD_PATTERN" == *"hifiberry"* ]]; then
-        echo "Setting PGA input gain to -12dB..."
-        amixer -c 0 cset name='PGA Gain Left' 0 > /dev/null 2>&1 || true
-        amixer -c 0 cset name='PGA Gain Right' 0 > /dev/null 2>&1 || true
+        CONFIG_PATH="$HOME/.config/groovedsp/config.json"
+        # Read pga_gain_db from config (dB value, default -12.0).
+        # HiFiBerry DAC+ADC Pro PGA range: -12.0 to +40.0 dB in 0.5 dB steps.
+        # Map dB to amixer enum index: index = (dB + 12.0) * 2
+        PGA_GAIN_DB=$(python3 -c "import json; print(json.load(open('$CONFIG_PATH')).get('pga_gain_db', -12.0))" 2>/dev/null || echo "-12.0")
+        PGA_GAIN_IDX=$(python3 -c "print(int(($PGA_GAIN_DB + 12.0) * 2))" 2>/dev/null || echo "0")
+        echo "Setting PGA input gain to ${PGA_GAIN_DB} dB (amixer index ${PGA_GAIN_IDX})..."
+        amixer -c $CARD_NUM cset name='PGA Gain Left' $PGA_GAIN_IDX > /dev/null 2>&1 || true
+        amixer -c $CARD_NUM cset name='PGA Gain Right' $PGA_GAIN_IDX > /dev/null 2>&1 || true
+
+        # Set ADC digital capture volume to 0dB (unattenuated pass-through).
+        # Scale: min=0=-12dB, step=0.5dB, max=104=+40dB. Value 24 = 0dB.
+        echo "Setting ADC Capture Volume to 0dB (value 24)..."
+        amixer -c $CARD_NUM cset name='ADC Capture Volume' 24,24 > /dev/null 2>&1 || true
 
         # Verify ALSA ADC input is set to 3.5mm jack (VINL1/VINR1)
-        LEFT_INPUT=$(amixer -c 0 get 'ADC Left Input' 2>/dev/null | grep -o 'VINL[0-9]*' | head -1)
-        RIGHT_INPUT=$(amixer -c 0 get 'ADC Right Input' 2>/dev/null | grep -o 'VINR[0-9]*' | head -1)
+        LEFT_INPUT=$(amixer -c $CARD_NUM get 'ADC Left Input' 2>/dev/null | grep -o 'VINL[0-9]*' | head -1)
+        RIGHT_INPUT=$(amixer -c $CARD_NUM get 'ADC Right Input' 2>/dev/null | grep -o 'VINR[0-9]*' | head -1)
         if [ "$LEFT_INPUT" != "VINL1" ] || [ "$RIGHT_INPUT" != "VINR1" ]; then
             echo "Fixing ALSA ADC input selection to 3.5mm jack (VINL1/VINR1)..."
-            amixer -c 0 set 'ADC Left Input' VINL1[SE] > /dev/null 2>&1 || true
-            amixer -c 0 set 'ADC Right Input' VINR1[SE] > /dev/null 2>&1 || true
+            amixer -c $CARD_NUM set 'ADC Left Input' VINL1[SE] > /dev/null 2>&1 || true
+            amixer -c $CARD_NUM set 'ADC Right Input' VINR1[SE] > /dev/null 2>&1 || true
         fi
     fi
 
     echo "Starting JACK..."
 
-    # Start JACK directly on the HiFiBerry card (hw:0) with 2 input and 2 output channels.
-    jackd -P70 -dalsa -dhw:0 -r$SAMPLE_RATE -p$BUFFER -n$PERIODS -i 2 -o 2 &
+    # Start JACK directly on the dynamically discovered card with 2 input and 2 output channels.
+    jackd -P70 -dalsa -dhw:$CARD_NUM -r$SAMPLE_RATE -p$BUFFER -n$PERIODS -i 2 -o 2 2>/tmp/jackd_stderr.log &
     JACK_PID=$!
+    ( tail -f /tmp/jackd_stderr.log | while read line; do
+        echo "$line" | grep -q "XRUN" && \
+          echo $(( $(cat /tmp/groovedsp_xrun_count 2>/dev/null || echo 0) + 1 )) > /tmp/groovedsp_xrun_count
+      done ) &
+    XRUN_MON_PID=$!
     sleep 3
 
     # Verify JACK started successfully
@@ -72,8 +88,6 @@ while true; do
 
     echo "Starting $PLUGIN_NAME LADSPA plugin via run_backend.py..."
     pkill -9 -f "svnr\.so" 2>/dev/null || true
-    pkill -9 carla-bridge-native 2>/dev/null || true
-    pkill -9 carla-single 2>/dev/null || true
     pkill -9 -f run_backend.py 2>/dev/null || true
     
 
@@ -106,15 +120,6 @@ while true; do
     echo "Applying runtime routing and plugin settings..."
     if [ -f "$SCRIPT_DIR/backend/apply_settings.py" ]; then
         python3 "$SCRIPT_DIR/backend/apply_settings.py" || true
-    else
-        # Fallback if apply_settings.py is missing
-        CLIENT_NAME=$(jack_lsp | grep -m1 -o -E "${PLUGIN_NAME}[A-Za-z0-9_-]*")
-        if [ -n "$CLIENT_NAME" ]; then
-            jack_connect system:capture_1 "${CLIENT_NAME}:input_1"
-            jack_connect system:capture_2 "${CLIENT_NAME}:input_2"
-            jack_connect "${CLIENT_NAME}:output_1" system:playback_1
-            jack_connect "${CLIENT_NAME}:output_2" system:playback_2
-        fi
     fi
 
     echo "Pipeline active. Ready for vinyl playback."
@@ -142,7 +147,8 @@ while true; do
     done
 
     # Clean up before retry
-    kill $PLUGIN_PID $JACK_PID 2>/dev/null || true
+    kill $PLUGIN_PID $JACK_PID $XRUN_MON_PID 2>/dev/null || true
+    pkill -9 -P $XRUN_MON_PID 2>/dev/null || true
     wait
     sleep 2
     echo "Restarting pipeline..."

@@ -2,6 +2,8 @@ import ctypes
 import math
 import time
 import sys
+import subprocess
+import re
 
 try:
     libjack = ctypes.CDLL("libjack.so.0")
@@ -130,9 +132,24 @@ if libjack.jack_activate(client) != 0:
     libjack.jack_client_close(client)
     sys.exit(1)
 
-# Connect ports
-libjack.jack_connect(client, b"chime:output_1", b"system:playback_1")
-libjack.jack_connect(client, b"chime:output_2", b"system:playback_2")
+
+# Connect ports dynamically
+def find_jack_port(pattern):
+    try:
+        res = subprocess.run(["jack_lsp"], capture_output=True, text=True)
+        for line in res.stdout.splitlines():
+            if re.search(pattern, line):
+                return line.strip()
+    except Exception:
+        pass
+    return None
+
+
+out1 = find_jack_port(r"system:playback_(1|left|L|.*_1)") or "system:playback_1"
+out2 = find_jack_port(r"system:playback_(2|right|R|.*_2)") or "system:playback_2"
+
+libjack.jack_connect(client, b"chime:output_1", out1.encode("utf-8"))
+libjack.jack_connect(client, b"chime:output_2", out2.encode("utf-8"))
 
 # Let it run for the duration of the chime
 time.sleep(duration_seconds + 0.1)

@@ -3,6 +3,7 @@ import os
 import subprocess
 from flask import render_template, request, jsonify
 from app import app
+from apply_settings import apply_jack_routing, apply_osc_settings
 
 HOME_DIR = os.path.expanduser("~")
 CONFIG_PATH = os.path.join(HOME_DIR, ".config/groovedsp/config.json")
@@ -10,7 +11,6 @@ STATUS_PATH = os.path.join(HOME_DIR, ".config/groovedsp/svnr_status.json")
 
 # Dynamically resolve paths relative to this package file
 BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-APPLY_SETTINGS_PATH = os.path.join(BACKEND_DIR, "apply_settings.py")
 
 
 def ensure_config_dir():
@@ -53,6 +53,7 @@ def read_config():
         "svnr_crackle": 0.5,
         "svnr_gain": 0.0,
         "svnr_adapt": 0.5,
+        "pga_gain_db": -12.0,
     }
 
 
@@ -60,16 +61,21 @@ def write_config(config):
     """Write configuration to XDG directory."""
     ensure_config_dir()
     try:
-        with open(CONFIG_PATH, "w") as f:
+        tmp_path = CONFIG_PATH + ".tmp"
+        with open(tmp_path, "w") as f:
             json.dump(config, f, indent=2)
+        os.replace(tmp_path, CONFIG_PATH)
     except Exception as e:
         print(f"Failed to write config: {e}")
 
 
 def run_apply_settings():
-    """Execute apply_settings.py to apply JACK and OSC parameters instantly."""
+    """Execute apply_settings in-process to apply JACK and OSC parameters instantly."""
     try:
-        subprocess.run(["python3", APPLY_SETTINGS_PATH], check=True)
+        config = read_config()
+        mode = config.get("current_mode", "decrackle")
+        apply_jack_routing(mode)
+        apply_osc_settings(config)
         return True
     except Exception as e:
         print(f"Failed to apply settings: {e}")
@@ -90,15 +96,48 @@ def get_pipeline_status():
         return False
 
 
+import time
+
+_cpu_last_time = 0.0
+_cpu_last_active = 0
+_cpu_last_total = 0
+_cpu_last_usage = 0.0
+
+
 def get_cpu_usage():
-    """Get CPU usage percentage based on load average."""
+    """Get CPU usage percentage based on /proc/stat active times."""
+    global _cpu_last_time, _cpu_last_active, _cpu_last_total, _cpu_last_usage
+    now = time.time()
+    if now - _cpu_last_time < 1.0:
+        return _cpu_last_usage
     try:
-        with open("/proc/loadavg", "r") as f:
-            load = f.read().split()
-            num_cpus = os.cpu_count() or 4
-            return round(float(load[0]) / num_cpus * 100, 1)
+        with open("/proc/stat", "r") as f:
+            parts = f.readline().split()
+            if parts[0] == "cpu":
+                # user(1), nice(2), system(3), idle(4), iowait(5), irq(6), softirq(7), steal(8)
+                # indices in parts are +1
+                active = sum(int(x) for i, x in enumerate(parts[1:9]) if i != 3 and i != 4)
+                total = sum(int(x) for x in parts[1:9])
+                if _cpu_last_total > 0:
+                    d_active = active - _cpu_last_active
+                    d_total = total - _cpu_last_total
+                    if d_total > 0:
+                        _cpu_last_usage = round((d_active / d_total) * 100.0, 1)
+                _cpu_last_active = active
+                _cpu_last_total = total
+                _cpu_last_time = now
     except Exception:
-        return 0.0
+        pass
+    return _cpu_last_usage
+
+
+def get_xrun_count():
+    """Read JACK XRUN count."""
+    try:
+        with open("/tmp/groovedsp_xrun_count", "r") as f:
+            return int(f.read().strip())
+    except Exception:
+        return 0
 
 
 def get_cpu_temp():
@@ -150,13 +189,7 @@ def get_svnr_live_status():
 def restart_pipeline():
     """Kill active processes, letting systemd restart the groovedsp pipeline."""
     try:
-        subprocess.run(["pkill", "-9", "-f", "groovedsp/run.sh"], check=False)
-        subprocess.run(["pkill", "-9", "-f", "run_backend.py"], check=False)
-        subprocess.run(["pkill", "-9", "jackd"], check=False)
-        subprocess.run(["pkill", "-9", "-f", "carla"], check=False)
-        subprocess.run(["pkill", "-9", "-f", "jalv"], check=False)
-        subprocess.run(["pkill", "-9", "carla-bridge-native"], check=False)
-        subprocess.run(["pkill", "-9", "carla-single"], check=False)
+        subprocess.run(["systemctl", "restart", "groovedsp"], check=False)
         return True
     except Exception as e:
         print(f"Error restarting pipeline: {e}")
@@ -184,6 +217,8 @@ def index():
         "cii": live["cii"],
         "mcra_active": live["mcra_active"],
         "is_learning_live": live["is_learning_live"],
+        "xrun_count": get_xrun_count(),
+        "pga_gain_db": config.get("pga_gain_db", -12.0),
     }
     return render_template("index.html", status=status)
 
@@ -380,6 +415,7 @@ def reset_defaults():
         "svnr_crackle": 0.5,
         "svnr_gain": 0.0,
         "svnr_adapt": 0.5,
+        "pga_gain_db": -12.0,
     }
     write_config(DEFAULT_CONFIG)
     success = run_apply_settings()
@@ -426,5 +462,7 @@ def status():
             "cii": live["cii"],
             "mcra_active": live["mcra_active"],
             "is_learning_live": live["is_learning_live"],
+            "xrun_count": get_xrun_count(),
+            "pga_gain_db": config.get("pga_gain_db", -12.0),
         }
     )

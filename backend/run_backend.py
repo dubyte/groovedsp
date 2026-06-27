@@ -63,8 +63,13 @@ def main():
     except Exception as e:
         print(f"Warning: could not remove last_mode file: {e}")
 
-    # Initialize standalone host
-    host = CarlaHostDLL("/usr/local/lib/carla/libcarla_standalone2.so", False)
+    # Initialize standalone host — try bundled path first, fall back to system path
+    bundled_lib = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib", "libcarla_standalone2.so")
+    if os.path.exists(bundled_lib):
+        carla_lib = bundled_lib
+    else:
+        carla_lib = "/usr/local/lib/carla/libcarla_standalone2.so"
+    host = CarlaHostDLL(carla_lib, False)
 
     # Read configuration for plugin selection
     engine_name = "GrooveDSP"
@@ -104,7 +109,8 @@ def main():
 
             # Write OSC info for apply_settings.py
             os.makedirs(CONFIG_DIR, exist_ok=True)
-            with open(OSC_INFO_PATH, "w") as f:
+            tmp_info_path = OSC_INFO_PATH + ".tmp"
+            with open(tmp_info_path, "w") as f:
                 json.dump(
                     {
                         "port": port,
@@ -115,6 +121,7 @@ def main():
                     },
                     f,
                 )
+            os.replace(tmp_info_path, OSC_INFO_PATH)
             print(f"Wrote OSC info: port={port}, client_name={client_name}")
         except Exception as e:
             print(f"Error parsing OSC URL: {e}")
@@ -148,8 +155,10 @@ def main():
                         config = read_config()
                         if float(config.get("svnr_learn", 0.0)) >= 0.5:
                             config["svnr_learn"] = 0.0
-                            with open(CONFIG_PATH, "w") as f:
+                            tmp_config_path = CONFIG_PATH + ".tmp"
+                            with open(tmp_config_path, "w") as f:
                                 json.dump(config, f, indent=4)
+                            os.replace(tmp_config_path, CONFIG_PATH)
                             print("[STATUS] SVNR learning completed. Reset svnr_learn in config.json.")
                 except Exception:
                     pass

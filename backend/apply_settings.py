@@ -103,14 +103,15 @@ def apply_jack_routing(mode):
     subprocess.run(["sh", "-c", script])
 
     try:
-        with open(last_mode_file, "w") as f:
+        tmp_file = last_mode_file + ".tmp"
+        with open(tmp_file, "w") as f:
             f.write(mode)
+        os.replace(tmp_file, last_mode_file)
     except Exception:
         pass
 
 
-def main():
-    config = read_config()
+def apply_osc_settings(config):
     mode = config.get("current_mode", "decrackle")
 
     # Read the single Restoration Level slider (0 to 100)
@@ -123,9 +124,6 @@ def main():
 
     # Read SVNR learn state
     svnr_learn = float(config.get("svnr_learn", 0.0))
-
-    # 1. Apply JACK connections
-    apply_jack_routing(mode)
 
     # 2. Wait a split second for Carla to be ready to receive OSC
     time.sleep(0.1)
@@ -183,6 +181,13 @@ def main():
     send_osc_message(osc_port, svnr_path, "if", 6, svnr_gain)
     send_osc_message(osc_port, svnr_path, "if", 7, svnr_adapt)
     print(f"Applied Stage 2 (SVNR) settings via OSC path {svnr_path} on port {osc_port}")
+
+
+def main():
+    config = read_config()
+    mode = config.get("current_mode", "decrackle")
+    apply_jack_routing(mode)
+    apply_osc_settings(config)
 
 
 if __name__ == "__main__":

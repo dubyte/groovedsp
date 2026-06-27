@@ -1,127 +1,77 @@
 # Groove DSP Installation Guide
 
-This document describes how to clone the repository, install development and runtime dependencies on Raspberry Pi OS (Debian-based), and build the `.deb` installer package.
+## Prerequisites
 
----
+1. Raspberry Pi 5 with **Raspberry Pi OS Lite (64‑bit)** flashed.
+2. SSH enabled (set in Raspberry Pi Imager).
+3. HiFiBerry DAC2 ADC Pro HAT physically mounted on the Pi GPIO.
+4. Turntable → phono pre‑amp → RCA‑to‑3.5mm → HiFiBerry ADC input.
+5. HiFiBerry DAC output (RCA) → amplifier → speakers.
 
-## 📋 Prerequisites
+## Quick Install (recommended)
 
-Before proceeding, ensure you have:
-1. A **Raspberry Pi 5** running **Raspberry Pi OS Lite (64-bit)** (Debian Bookworm or newer).
-2. A **HiFiBerry DAC2 ADC Pro** HAT mounted.
-3. The official Raspberry Pi 27W USB-C PSU connected.
-4. An internet connection on the Pi.
+SSH into your Pi and run:
 
----
-
-## 🚀 Step-by-Step Installation
-
-### Step 1: Clone the Repository
-Clone the codebase to your Raspberry Pi:
 ```bash
+curl -sSL https://raw.githubusercontent.com/dubyte/groovedsp/main/install.sh | sudo bash
+```
+
+This installs all dependencies, configures the HiFiBerry boot overlay, downloads the
+latest release, and sets up systemd services. **Reboot when finished:**
+
+```bash
+sudo reboot
+```
+
+After reboot, open `http://groovedsp.local:5000` in a browser — the dashboard should
+be live. Verify from the terminal: `curl http://localhost:5000/status`.
+
+## Manual Install (from source)
+
+If you prefer to build from source (e.g. for development or if no release is available):
+
+```bash
+# 1. Install system dependencies
+sudo apt update
+sudo apt install -y jackd2 libjack-jackd2-0 git cargo rustc \
+    build-essential alsa-utils python3-pip python3-venv
+sudo usermod -a -G audio $USER
+
+# 2. Build Carla standalone
+mkdir -p ~/Downloads/builds && cd ~/Downloads/builds
+git clone --recursive https://github.com/falkTX/Carla.git
+cd Carla && make NOOPT=true HAVE_HYLIA=false -j$(nproc) && sudo make install
+
+# 3. Clone and build Groove DSP
 git clone https://github.com/dubyte/groovedsp.git
 cd groovedsp
-```
+cd plugins/svnr && cargo build --release && cd ../..
+mkdir -p ~/.ladspa && cp plugins/svnr/target/release/libsvnr.so ~/.ladspa/svnr.so
+python3 -m venv venv && source venv/bin/activate
+pip install -r requirements.txt
 
-### Step 2: Install System Dependencies
-Install compiler toolchains, JACK2 audio libraries, Python development packages, and packaging tools:
-```bash
-sudo apt update
-sudo apt install -y jackd2 libjack-jackd2-0 git cmake build-essential alsa-utils libasound2-dev python3-pip python3-venv cargo rustc dpkg-dev
-```
+# 4. Configure boot overlay (add to /boot/firmware/config.txt)
+#   dtparam=audio=off
+#   dtoverlay=vc4-kms-v3d,noaudio
+#   force_eeprom_read=0
+#   dtoverlay=hifiberry-dacplusadcpro
 
-*Note on Rust:* The package installer will use the system Rust compiler (`rustc`/`cargo`). If you prefer the latest toolchain, you can install it via rustup:
-```bash
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-source $HOME/.cargo/env
-```
-
-Add your user to the `audio` group so the pipeline can schedule high-priority real-time audio threads:
-```bash
-sudo usermod -a -G audio $USER
-```
-**Reboot the system** before moving to the next step so the group permission takes effect:
-```bash
+# 5. Reboot
 sudo reboot
+
+# 6. After reboot, run manually or install services
+export CARLA_FRONTEND_PATH="$HOME/Downloads/builds/Carla/source/frontend"
+./run.sh &
+python backend/run_web.py
 ```
 
-### Step 3: Compile Carla C++ Host Standalone
-Groove DSP uses the Carla standalone library (`libcarla_standalone2.so`) via Python ctypes. Clone and compile it in your user directory:
+## Developer Deploy (from laptop)
+
+If you're modifying the code and want to push to your Pi:
+
 ```bash
-mkdir -p ~/Downloads/builds
-cd ~/Downloads/builds
-git clone --recursive https://github.com/falkTX/Carla.git
-cd Carla
-make NOOPT=true HAVE_HYLIA=false -j$(nproc)
-sudo make install
+./deploy.sh                           # sync, compile, install, restart
+./deploy.sh pi@vinyl.local            # custom SSH host
 ```
 
-### Step 4: Download VST2 Plugins
-Groove DSP uses Airwindows VST2 plugins for pop/click removal and sibilance smoothing.
-1. Create a `.vst` folder in your home directory:
-   ```bash
-   mkdir -p ~/.vst
-   ```
-2. Download the Linux AArch64 (ARM 64-bit) versions of **DeCrackle** and **DeBess** from the [Airwindows Linux downloads](https://www.airwindows.com/) page.
-3. Place `DeCrackle.so` and `DeBess.so` inside `~/.vst/`.
-
-### Step 5: Configure boot overlay parameters
-To configure the HiFiBerry hardware sound card, append the following overlay settings to the bottom of `/boot/firmware/config.txt`:
-```ini
-# Disable onboard audio
-dtparam=audio=off
-
-# Disable HDMI audio
-dtoverlay=vc4-kms-v3d,noaudio
-
-# Pi 5 master clock fix
-force_eeprom_read=0
-
-# Enable HiFiBerry DAC2 ADC Pro
-dtoverlay=hifiberry-dacplusadcpro
-```
-Reboot the Pi 5 to apply:
-```bash
-sudo reboot
-```
-
----
-
-## 📦 Building the Debian Package
-
-Groove DSP includes an automated script to build a `.deb` package.
-
-### Step 1: Run the Package Script
-From the root of the cloned `groovedsp` folder, execute:
-```bash
-./package_deb.sh
-```
-This script will:
-1. Compile the Rust `svnr` plugin in release mode.
-2. Structure the Debian package installation tree.
-3. Write post-install scripts (including python virtual environment setup).
-4. Build `groovedsp.deb`.
-
-### Step 2: Install the Package
-Install the generated `.deb` package on your system:
-```bash
-sudo apt install ./groovedsp.deb
-```
-The package automatically installs:
-- Rust LADSPA plugin $\rightarrow$ `/usr/lib/ladspa/svnr.so`
-- Python application $\rightarrow$ `/opt/groovedsp/`
-- Isolated Python dependencies $\rightarrow$ `/opt/groovedsp/venv/`
-- System-wide Systemd units for pipeline & web dashboard.
-
-### Step 3: Enable and Start Services
-Start the real-time audio pipeline:
-```bash
-sudo systemctl enable --now groovedsp.service
-```
-
-Start the web interface (user dashboard) system-wide:
-```bash
-sudo systemctl enable --now groovedsp-web.service
-```
-
-Verify that the dashboard is running by opening a web browser and going to `http://groovedsp.local:5000` (or `http://<pi-ip-address>:5000`).
+See [DEVELOPMENT.md](DEVELOPMENT.md) for the full dev workflow.

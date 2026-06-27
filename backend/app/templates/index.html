@@ -596,7 +596,7 @@
 
         .metrics-grid {
             display: grid;
-            grid-template-columns: 1fr 1fr 1fr;
+            grid-template-columns: 1fr 1fr 1fr 1fr;
             gap: 12px;
             margin-bottom: 20px;
         }
@@ -1021,6 +1021,27 @@
                     </div>
                     <span id="metric-uptime" class="metric-value">-</span>
                     <span class="metric-label">Uptime</span>
+                </div>
+                <div class="metric-badge">
+                    <div class="metric-icon">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
+                            <line x1="12" y1="9" x2="12" y2="13"/>
+                            <line x1="12" y1="17" x2="12.01" y2="17"/>
+                        </svg>
+                    </div>
+                    <span id="metric-xrun" class="metric-value">0</span>
+                    <span class="metric-label">XRUNs</span>
+                </div>
+                <div class="metric-badge">
+                    <div class="metric-icon">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                            <path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+                        </svg>
+                    </div>
+                    <span id="metric-pga" class="metric-value">-12dB</span>
+                    <span class="metric-label">PGA</span>
                 </div>
             </div>
 
@@ -1454,6 +1475,11 @@
                 document.getElementById('metric-cpu').textContent = data.cpu_usage + '%';
                 document.getElementById('metric-temp').textContent = Math.round(data.cpu_temp) + '°C';
                 document.getElementById('metric-uptime').textContent = data.uptime;
+                document.getElementById('metric-xrun').textContent = data.xrun_count;
+                
+                let pgaVal = data.pga_gain;
+                if (pgaVal === 0) pgaVal = -12;
+                document.getElementById('metric-pga').textContent = pgaVal + 'dB';
                 
                 // Sync settings state
                 syncUIState(data);
