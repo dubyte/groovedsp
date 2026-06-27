@@ -24,8 +24,10 @@ JackProcessCallback = ctypes.CFUNCTYPE(ctypes.c_int, jack_nframes_t, ctypes.c_vo
 sample_rate = 48000
 phase1 = 0.0
 phase2 = 0.0
-freq1 = 880.0
-freq2 = 1100.0
+phase3 = 0.0
+freq1 = 523.251  # C5
+freq2 = 659.255  # E5
+freq3 = 783.991  # G5
 
 port1 = None
 port2 = None
@@ -40,7 +42,7 @@ fade_start_frame = int((duration_seconds - fade_seconds) * sample_rate)
 
 @JackProcessCallback
 def process(nframes, arg):
-    global phase1, phase2, port1, port2, frame_count
+    global phase1, phase2, phase3, port1, port2, frame_count
     buf1 = libjack.jack_port_get_buffer(port1, nframes)
     buf2 = libjack.jack_port_get_buffer(port2, nframes)
 
@@ -52,20 +54,24 @@ def process(nframes, arg):
         if current_frame >= total_duration_frames:
             vol = 0.0
         elif current_frame >= fade_start_frame:
-            # Linear fade out
             vol = 0.15 * (1.0 - (current_frame - fade_start_frame) / float(total_duration_frames - fade_start_frame))
+        elif current_frame < 500:  # gentle fade-in, ~10ms
+            vol = 0.15 * (current_frame / 500.0)
         else:
             vol = 0.15
 
-        val = vol * (math.sin(phase1) + math.sin(phase2))
+        val = vol * (math.sin(phase1) + math.sin(phase2) + math.sin(phase3)) / 3.0
         out1[i] = val
         out2[i] = val
         phase1 += 2.0 * math.pi * freq1 / sample_rate
         phase2 += 2.0 * math.pi * freq2 / sample_rate
+        phase3 += 2.0 * math.pi * freq3 / sample_rate
         if phase1 > 2.0 * math.pi:
             phase1 -= 2.0 * math.pi
         if phase2 > 2.0 * math.pi:
             phase2 -= 2.0 * math.pi
+        if phase3 > 2.0 * math.pi:
+            phase3 -= 2.0 * math.pi
 
     frame_count += nframes
     return 0
