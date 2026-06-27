@@ -145,3 +145,24 @@ Instead of abrupt discrete bands, $W_{band}$ is constructed using bounded `smoot
 - **Air Shimmer ($> 12\text{kHz}$):** Weight reduces to $0.15$
 
 The continuous interpolation ensures mathematical continuity across the spectrum, preventing phase smearing and preserving the analog warmth of the original recording.
+
+---
+
+## 7. Data‑Driven Tuning (2026‑06‑26)
+
+Real‑world vinyl captures across four records (clean, voice, damaged, near‑new) revealed that the V2.0 default parameters were overly aggressive. Three corrections were applied and verified:
+
+### TKEO Threshold Curve
+
+The click detection threshold was rescaled from a linear ramp to a half‑sensitivity curve:
+$$\text{threshold}_{click} = 12.0 \cdot (1.0 - 0.5 \cdot s_{click}), \quad \text{min} = 0.5$$
+$$\text{threshold}_{crackle} = 5.0 \cdot (1.0 - 0.5 \cdot s_{crackle}), \quad \text{min} = 0.2$$
+This prevents the 100% setting from triggering on musical transients (threshold $6.0$ instead of $0.12$).
+
+### Ephraim‑Malah Gain Floor
+
+The minimum gain floor was lowered from $0.001$ to $0.00001$ to allow the adaptive noise floor (computed in `apply_settings.py` as $10^{-3.0 - 2.0 \cdot level}$) to take effect at higher restoration levels.
+
+### Crest Factor Guard
+
+If the TKEO repair reduces the crest factor of a high‑crest block ($>7.0$) by more than 30%, the repair is dampened by mixing 60% back toward the block mean. This preserves musical punch on damaged vinyl without affecting clean passages.

@@ -84,21 +84,26 @@ The pipeline processes analog audio from your turntable phono pre-amplifier, dig
 
 | Path | Description |
 |:---|:---|
-| [run.sh](run.sh) | The main startup orchestrator. It waits for the HiFiBerry card, configures mixer input gains, launches JACK2, starts the Carla engine host, and manages pipeline restarts. |
+| [run.sh](run.sh) | The main startup orchestrator. Waits for the HiFiBerry card, configures PGA gain and ADC capture volume, launches JACK2, starts the Carla engine host with the SVNR LADSPA plugin, and manages health monitoring and auto‑restart. |
+| [deploy.sh](deploy.sh) | One‑command dev‑to‑Pi deployment. Syncs code, compiles natively on the Pi, installs systemd services, restarts the pipeline. |
 | [config.txt](config.txt) | Firmware settings and overlays required to disable onboard/HDMI audio and enable the HiFiBerry HAT on the Pi 5. |
-| [plugins/svnr/](plugins/svnr/) | The Rust LADSPA plugin source. Implements spectral noise reduction, MCRA floor tracking, TKEO crackle scaling, and transient onset protection. |
-| [backend/run_backend.py](backend/run_backend.py) | Connects to Carla's C++ DLL via Python `ctypes`, initializes the audio engine, loads VST2/LADSPA plugins, and registers the OSC parameter server. |
-| [backend/apply_settings.py](backend/apply_settings.py) | Reads `config.json` and updates the active JACK routing paths and plugin parameters dynamically without interrupting audio playback. |
-| [backend/run_web.py](backend/run_web.py) | Entry point to launch the Flask web server. |
-| [backend/app/](backend/app/) | Reorganized Flask application containing HTTP routes (`routes.py`) and index dashboard markup (`templates/index.html`). |
-| [systemd/](systemd/) | Systemd unit files to start the audio pipeline (`groovedsp.service`) and Flask dashboard (`groovedsp-web.service`) on boot with real-time process priorities. |
-| [docs/mathematics.md](docs/mathematics.md) | Comprehensive breakdown of the DSP, filters, and mathematical equations. |
+| [plugins/svnr/](plugins/svnr/) | The Rust LADSPA plugin source. Unified V2 engine: Ephraim‑Malah MMSE gain, IMCRA noise tracking with continuous SPP, TKEO click detection with HPF derivative, cubic gap repair, silence gating, and frequency shelves — all in a single real‑time plugin. |
+| [backend/run_backend.py](backend/run_backend.py) | Connects to Carla's C++ shared library via Python `ctypes`, initializes the JACK audio engine, loads the SVNR LADSPA plugin, and registers the OSC parameter server for live control. |
+| [backend/apply_settings.py](backend/apply_settings.py) | Reads `config.json` and updates active JACK routing and plugin parameters dynamically without interrupting audio. |
+| [backend/run_web.py](backend/run_web.py) | Entry point to launch the Flask web server (production WSGI via waitress). |
+| [backend/app/](backend/app/) | Flask application with HTTP routes (`routes.py`), real‑time status, snapshot capture, and dashboard UI. |
+| [backend/capture_session.py](backend/capture_session.py) | Dual‑channel JACK capture tool for data‑driven tuning (60s stereo WAV). |
+| [backend/analyze_captures.py](backend/analyze_captures.py) | Offline analysis toolkit: 11 metrics, spectrograms, Markdown reports. |
+| [backend/snapshot.py](backend/snapshot.py) | Lightweight `take_snapshot()` function powering the `/capture_snapshot` web endpoint. |
+| [systemd/](systemd/) | Systemd unit files to start the audio pipeline (`groovedsp.service`) and web dashboard (`groovedsp-web.service`) on boot with real‑time process priorities. |
+| [docs/mathematics.md](docs/mathematics.md) | Comprehensive breakdown of the DSP algorithms and mathematical foundations. |
+| [.ai/skills/tuning-lab/](.ai/skills/tuning-lab/SKILL.md) | Skill: data‑driven DSP tuning workflow — capture real vinyl, analyse with 11 metrics, adjust parameters. |
 
 ---
 
 ## 🚀 Quick Start (One-Click Installer)
 
-The easiest way to turn a fresh Raspberry Pi 5 into a Groove DSP appliance is to use the automated installer script. 
+The easiest way to turn a fresh Raspberry Pi 5 into a Groove DSP appliance is to use the automated installer script.
 
 Connect to your Raspberry Pi via SSH and run this single command:
 
@@ -107,29 +112,43 @@ curl -sSL https://raw.githubusercontent.com/dubyte/groovedsp/main/install.sh | s
 ```
 
 **What this script does automatically:**
+
 1. Installs the KXStudio Linux audio repositories and fetches the `carla-standalone` engine host.
 2. Modifies `/boot/firmware/config.txt` to safely disable onboard audio and initialize your HiFiBerry DAC2 ADC Pro HAT.
 3. Downloads the latest pre-compiled `.deb` package from this repository's GitHub Releases page.
 4. Installs the package, sets up the Python virtual environment, and enables the background services.
 
-Once the script finishes, **reboot your Raspberry Pi**. 
+Once the script finishes, **reboot your Raspberry Pi**.
 
 When it powers back on, the Groove DSP audio pipeline and web dashboard will start automatically!
 
 ---
 
-## 🎛️ Web Dashboard & Restoration Modes
+## 🎛️ Web Dashboard & Restoration Control
 
 Once the services are active, navigate to `http://<raspberry-pi-ip>:5000` (or `http://groovedsp.local:5000`) on any local device.
 
+The unified V2 engine is controlled by a single **Cleaning Strength** slider (0‑100%). No separate profiles or multi‑stage menus.
+
 ### Restoration Engine Toggle
-- **ON**: Full active processing chain (DeCrackle $\rightarrow$ DeBess $\rightarrow$ SVNR $\rightarrow$ Analog Output).
-- **OFF**: Direct bypass routing connecting capture ADC directly to playback DAC.
+
+- **Decrackle (ON)**: Full SVNR processing chain — TKEO click repair, Ephraim‑Malah noise reduction, silence gating.
+- **Pass‑through (OFF)**: Direct bypass routing — ADC capture connected straight to DAC playback, zero processing.
 
 ### Advanced Tuning
-Groove DSP includes specialized tools to perfectly match the algorithm to your turntable hardware and specific vinyl records:
-- **Auto-Calibrate Input Gain**: Play the loudest part of a record and click this button. The system will measure your cartridge's peak output and automatically align the DeCrackle threshold limits to ensure transients are never damaged.
-- **Learn Surface Noise**: Drop the needle on a silent lead-in groove and click this button. The SVNR engine will capture a 5-second frequency fingerprint of the noise floor and surgically subtract it from the music.
+
+- **Learn Surface Noise**: Drop the needle on a silent lead‑in groove and click this button. The SVNR engine captures a noise profile and surgically subtracts it from the music.
+- **Snapshot** (`/capture_snapshot`): Instant 5‑second metrics (RMS, crest factor, noise reduction) for quick slider checks.
+- **Tuning Lab**: Use `capture_session.py` + `analyze_captures.py` for data‑driven tuning with real vinyl. See `.ai/skills/tuning-lab/SKILL.md`.
+
+### Verified Sweet Spots
+
+| Level | Use case |
+|-------|----------|
+| **50** | Everyday listening — safe for clean/medium vinyl, preserves dynamics |
+| **85** | Damaged records — handles crackle without crushing punch |
+| **100** | Extreme wear — strong noise reduction, some high‑end trade‑off |
+| **0 / pass‑through** | True bypass — zero processing |
 
 ---
 
@@ -150,6 +169,7 @@ sudo apt install ./groovedsp.deb
 ```
 
 The package automatically installs:
+
 - The compiled Rust SVNR plugin to `/usr/lib/ladspa/svnr.so`.
 - The Flask backend, requirements, and scripts to `/opt/groovedsp/`.
 - Systemd service configurations to system-wide paths.
@@ -158,6 +178,7 @@ The package automatically installs:
 ---
 
 ## 📖 Further Reading
+
 - [DSP Mathematics & Equations](docs/mathematics.md)
 - [Changelog](CHANGELOG.md)
 - [Developer & Contribution Guide](CONTRIBUTING.md)
