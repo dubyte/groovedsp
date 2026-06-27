@@ -7,18 +7,68 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [2.0.2] - 2026-06-26
+## [2.1.0] - 2026-06-26
+
+### Added
+
+- **Data-driven DSP tuning** — 4-disc real vinyl capture session revealed TKEO threshold, gain floor,
+  and crest factor issues. Three code fixes verified on clean/damaged vinyl.
+- **`deploy.sh`** — one-command dev-to-Pi deployment. Syncs, compiles natively, installs systemd services.
+- **`scripts/build_carla.sh`** — cross-compiles Carla standalone for aarch64, bundled in `.deb`.
+- **`/capture_snapshot` endpoint** — instant 5-second metrics from the dashboard without file I/O.
+- **`capture_session.py`** — extended dual-channel capture (stereo, 60s, timestamps, metadata).
+- **`analyze_captures.py`** — offline analysis toolkit: 11 metrics, spectrograms, Markdown reports.
+- **`uninstall.sh`** — safe removal with `--purge` option.
+- **ARM64 CI smoke test** — ELF class, machine, and LADSPA symbol verification.
+- **`tuning-lab` skill** — reusable data-driven DSP tuning workflow (`.ai/skills/tuning-lab/`).
+
 ### Changed
+
+- **TKEO threshold curve** — halved sensitivity vs old linear ramp. 100% setting is now usable
+  (threshold 6.0 instead of 0.12). Level 50 is the everyday sweet spot.
+- **Ephraim-Malah gain floor** — lowered from 0.001 to 0.00001, allowing adaptive noise reduction
+  to work at higher restoration levels.
+- **Crest factor guard** — prevents TKEO repair from flattening dynamics on high-crest blocks.
+- **Dashboard redesign** — responsive two-column layout (was 440px single column),
+  color-graded slider track, sweet spot markers, learn confirmation modal.
+- **PGA gain** — now uses `pga_gain_db` in config.json (dB values, default -12.0).
+- **CARD_NUM extraction** — fixed `head -1` → `tail -1` bug that broke card detection.
+- **ADC Capture Volume** — set to 0dB at startup (was -12dB, effectively muted).
+- **Default config** — `svnr_click` and `svnr_crackle` aligned with piecewise curve (0.55/0.45 at level 50).
+- **`run_backend.py`** — tries bundled Carla first, falls back to system path.
+- **`play_chime.py`** — C major triad (C5+E5+G5) with gentle fade-in.
+- **README / INSTALL.md / AGENTS.md** — updated for V2 architecture,
+  prerequisite checklist, verified tuning sweet spots.
+- **`docs/mathematics.md`** — IMCRA section corrected, added Section 7 (Data-Driven Tuning).
+
+### Fixed
+
+- **CARD_NUM extraction** — `head -1` was capturing "List of PLAYBACK Hardware Devices" header
+  instead of the actual card line, causing `set -e` to kill the script on every boot.
+- **ADC Capture Volume** — HiFiBerry digital capture volume was at 0 (=-12dB), blocking all
+  audio from reaching JACK regardless of processing mode.
+- **Inconsistent defaults** — Reset Defaults now produces the same advanced slider values
+  as moving the main slider to 50%.
+- **CI** — added g++-aarch64-linux-gnu for Carla cross-compilation; skip Carla build on x86_64.
+
+## [2.0.2] - 2026-06-26
+
+### Changed
+
 - **UI/Help Update**: Cleaned up the web dashboard Help Modal to accurately describe the V2 SVNR processing and removed stale references to V1 "Stage 1 & 2" and "Restoration Profiles" menus.
 
 ## [2.0.1] - 2026-06-26
+
 ### Changed
+
 - **Documentation**: Completely rewrote `docs/mathematics.md` to mathematically reflect the new V2 architecture, detailing IMCRA, TKEO Cubic Repair, and COLA windowing math.
 
 ## [2.0.0] - 2026-06-26
+
 This is a massive architecture overhaul that replaces the multi-stage Python pipeline with a single, highly optimized Rust LADSPA plugin.
 
 ### Added
+
 - **V2 Architecture**: A unified Rust LADSPA plugin (`svnr`) that handles both transient de-clicking and surface noise reduction simultaneously.
 - **Improved MCRA (IMCRA)**: Upgraded from binary MCRA to continuous Signal Presence Probability (SPP) for smoother background noise tracking.
 - **Advanced TKEO Click Detection**: Rewrote TKEO to compute on the first derivative (HPF) of the signal using True Variance, unlocking massive improvements in crackle detection accuracy without false positives on loud treble.
@@ -29,13 +79,16 @@ This is a massive architecture overhaul that replaces the multi-stage Python pip
 - **Deployment Polish**: Added `dev-sync.sh` for remote hardware live-testing, configurable `AUDIO_CARD_PATTERN`, and `package_deb.sh` for automated cross-compilation of `.deb` packages to ARM64.
 
 ### Fixed
+
 - **Stability**: Hardened the DSP pipeline with total NaN immunity using `.max().min()` bounds.
 - **COLA Windowing**: Fixed the `sqrt-Hann` denominator to preserve perfect constant overlap-add characteristics.
 
 ## [0.1.0] - 2026-06-19
+
 This is the initial open-source release of **Groove DSP**.
 
 ### Added
+
 - **DSP Architecture**: Multi-stage audio restoration pipeline combining VST2 (transient de-clicking and sibilance reduction) with a custom Rust LADSPA plugin (surface noise subtraction).
 - **Rust SVNR Plugin**: Real-time noise reduction plugin (`svnr`) using Ephraim-Malah MMSE Short-Time Spectral Amplitude (STSA) gain estimation.
 - **Dynamic Noise Tracking**: Continuously tracks the noise floor using Minima Controlled Recursive Averaging (MCRA), featuring dynamic freeze parameters to protect musical notes.
