@@ -858,7 +858,7 @@
         </div>
 
         <!-- RIGHT COLUMN: Advanced + Status -->
-        <div>
+        <div id="right-col">
           <!-- Calibration buttons at top of right column -->
           <button
             id="btn-learn"
@@ -1103,6 +1103,16 @@
             noise fingerprint. The engine uses this profile for surgical hiss
             removal. Takes ~3 seconds.
           </p>
+        </div>
+        <div class="modal-section">
+          <div class="modal-section-title">Fine Tuning Sliders</div>
+          <p>Opened by default below the buttons. These adjust independently of the main slider:</p>
+          <ul>
+            <li><strong>Click Sensitivity</strong> — detection threshold for pops</li>
+            <li><strong>Crackle Suppression</strong> — how aggressively crackle is reduced</li>
+            <li><strong>Output Gain</strong> — post-processing level trim (+/-12 dB)</li>
+            <li><strong>Noise Adapt Rate</strong> — how fast the noise tracker follows changes</li>
+          </ul>
         </div>
         <div class="modal-tip">
           <div class="modal-tip-title">Quick Start</div>
@@ -1395,6 +1405,8 @@
           sc.className = bypass
             ? "control-card disabled-overlay"
             : "control-card";
+          var rc = document.getElementById("right-col");
+          if (rc) rc.className = bypass ? "disabled-overlay" : "";
         }
         if (s.restoration_level !== undefined && !sliderDragging) {
           var v = Math.round(s.restoration_level);
