@@ -11,6 +11,16 @@
 
 set -e
 
+ARCH=$(uname -m)
+if [ "$ARCH" != "aarch64" ]; then
+    echo "Skipping Carla cross-compilation on $ARCH host."
+    echo "Carla standalone must be built natively on aarch64 (Raspberry Pi)."
+    echo "The .deb will be built without bundled Carla — install Carla manually."
+    mkdir -p "$(dirname "$0")/../build_carla/lib"
+    mkdir -p "$(dirname "$0")/../build_carla/frontend"
+    exit 0
+fi
+
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &> /dev/null && pwd)
 CARLA_SRC_DIR="$SCRIPT_DIR/../build_carla/src"
 CARLA_OUT_DIR="$SCRIPT_DIR/../build_carla"
