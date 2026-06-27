@@ -29,14 +29,20 @@ mkdir -p "$STAGE_DIR/lib/systemd/system"
 mkdir -p "$STAGE_DIR/etc/systemd/system/groovedsp.service.d"
 mkdir -p "$STAGE_DIR/opt/groovedsp/lib"
 mkdir -p "$STAGE_DIR/opt/groovedsp/frontend"
+mkdir -p "$STAGE_DIR/usr/share/doc/groovedsp/examples"
 
 echo "=== Step 4: Copying Binaries and Application Code ==="
 # Copy Rust compiled LADSPA library
 cp plugins/svnr/target/"$TARGET_ARCH"/release/libsvnr.so "$STAGE_DIR/usr/lib/ladspa/svnr.so"
 
-# Copy Carla standalone (cross-compiled for aarch64)
-cp "$SCRIPT_DIR/build_carla/lib/libcarla_standalone2.so" "$STAGE_DIR/opt/groovedsp/lib/"
-cp -r "$SCRIPT_DIR/build_carla/frontend/"* "$STAGE_DIR/opt/groovedsp/frontend/"
+# Copy Carla standalone (cross-compiled for aarch64) — may be absent on non-ARM64 hosts
+if [ -f "$SCRIPT_DIR/build_carla/lib/libcarla_standalone2.so" ]; then
+    cp "$SCRIPT_DIR/build_carla/lib/libcarla_standalone2.so" "$STAGE_DIR/opt/groovedsp/lib/"
+    cp -r "$SCRIPT_DIR/build_carla/frontend/"* "$STAGE_DIR/opt/groovedsp/frontend/"
+    echo "Bundled Carla standalone."
+else
+    echo "Carla not bundled (not built for this architecture)."
+fi
 
 # Copy python backend, requirements, and startup scripts
 cp -r backend "$STAGE_DIR/opt/groovedsp/"

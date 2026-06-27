@@ -892,14 +892,17 @@ extern "C" fn instantiate_svnr(
 
     // Sine Window setup (satisfies constant-overlap-add constraint perfectly)
     // Reuses a single static allocation — computed once, cloned per instance.
-    let window = WINDOW.get_or_init(|| {
-        let mut w = vec![0.0; FFT_SIZE];
-        for i in 0..FFT_SIZE {
-            let val = 0.5 * (1.0 - ((2.0 * std::f32::consts::PI * i as f32) / (FFT_SIZE as f32)).cos());
-            w[i] = val.sqrt();
-        }
-        w
-    }).clone();
+    let window = WINDOW
+        .get_or_init(|| {
+            let mut w = vec![0.0; FFT_SIZE];
+            for i in 0..FFT_SIZE {
+                let val = 0.5
+                    * (1.0 - ((2.0 * std::f32::consts::PI * i as f32) / (FFT_SIZE as f32)).cos());
+                w[i] = val.sqrt();
+            }
+            w
+        })
+        .clone();
 
     // Attempt to restore noise fingerprint baseline from XDG config directory
     if let Ok(mut f) = File::open(get_fingerprint_path()) {
@@ -1866,7 +1869,10 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
             .shared
             .mcra_active
             .store(mcra_active, Ordering::Release);
-        plugin.shared.learning.store(plugin.is_learning, Ordering::Release);
+        plugin
+            .shared
+            .learning
+            .store(plugin.is_learning, Ordering::Release);
     }
 }
 
@@ -2053,7 +2059,7 @@ mod tests {
 
             let mut sum_power = 0.0;
             let mut count = 0.0;
-            for i in 10..BINS/2 {
+            for i in 10..BINS / 2 {
                 sum_power += plugin.left.mcra.noise_est[i];
                 count += 1.0;
             }
@@ -2069,7 +2075,7 @@ mod tests {
         unsafe {
             let handle = instantiate_svnr(std::ptr::null(), 48000);
             let plugin = &mut *(handle as *mut SvnrPlugin);
-            
+
             let mut port_input_l = vec![0.0f32; 128];
             let mut port_input_r = vec![0.0f32; 128];
             let mut port_output_l = vec![0.0f32; 128];
@@ -2103,15 +2109,24 @@ mod tests {
             }
             let elapsed = start.elapsed();
             let avg_us = elapsed.as_micros() as f64 / iterations as f64;
-            
-            assert!(avg_us < 2000.0, "Average DSP time too high: {} us/frame", avg_us);
-            
+
+            assert!(
+                avg_us < 2000.0,
+                "Average DSP time too high: {} us/frame",
+                avg_us
+            );
+
             cleanup_svnr(handle);
         }
     }
 
     #[test]
+    #[allow(clippy::assertions_on_constants)]
     fn test_lut_verification() {
-        assert!(M_V_LUT[0] > 0.99 && M_V_LUT[0] < 1.01, "LUT[0] should be ~1.0, was {}", M_V_LUT[0]);
+        assert!(
+            M_V_LUT[0] > 0.99 && M_V_LUT[0] < 1.01,
+            "LUT[0] should be ~1.0, was {}",
+            M_V_LUT[0]
+        );
     }
 }
