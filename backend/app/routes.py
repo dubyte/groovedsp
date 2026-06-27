@@ -4,6 +4,7 @@ import subprocess
 from flask import render_template, request, jsonify
 from app import app
 from apply_settings import apply_jack_routing, apply_osc_settings
+from snapshot import take_snapshot
 
 HOME_DIR = os.path.expanduser("~")
 CONFIG_PATH = os.path.join(HOME_DIR, ".config/groovedsp/config.json")
@@ -194,6 +195,26 @@ def restart_pipeline():
     except Exception as e:
         print(f"Error restarting pipeline: {e}")
         return False
+
+
+@app.route("/capture_snapshot", methods=["POST"])
+def capture_snapshot():
+    """Capture 5s of raw + processed audio and return basic metrics.
+
+    Creates a temporary JACK client, connects to system:capture and
+    SVNR:Output ports, collects 5 seconds, and returns RMS, peak,
+    noise reduction, and crest factor. Does not interfere with the
+    running audio pipeline.
+
+    Returns JSON:
+        raw_rms, processed_rms, reduction_db, raw_peak, processed_peak,
+        crest_raw, crest_processed, samples_captured, timestamp, error
+    """
+    data = request.get_json(silent=True) or {}
+    duration = float(data.get("duration", 5.0))
+    duration = max(1.0, min(duration, 30.0))  # clamp 1-30s
+    result = take_snapshot(duration=duration)
+    return jsonify(result)
 
 
 @app.route("/")
