@@ -1,98 +1,77 @@
 # Groove DSP Installation Guide
 
-Deploy Groove DSP to a Raspberry Pi 5 with HiFiBerry DAC2 ADC Pro HAT.
-
 ## Prerequisites
 
-- Raspberry Pi 5 running Raspberry Pi OS Lite (64-bit, Debian Bookworm or newer)
-- HiFiBerry DAC2 ADC Pro HAT installed
-- Internet access on the Pi
-- `config.txt` already configured with the HiFiBerry overlay (see below)
+1. Raspberry Pi 5 with **Raspberry Pi OS Lite (64‑bit)** flashed.
+2. SSH enabled (set in Raspberry Pi Imager).
+3. HiFiBerry DAC2 ADC Pro HAT physically mounted on the Pi GPIO.
+4. Turntable → phono pre‑amp → RCA‑to‑3.5mm → HiFiBerry ADC input.
+5. HiFiBerry DAC output (RCA) → amplifier → speakers.
 
-## Quick Deploy (developer → own Pi)
+## Quick Install (recommended)
 
-From your laptop, inside the groovedsp repo:
+SSH into your Pi and run:
 
 ```bash
-./deploy.sh
+curl -sSL https://raw.githubusercontent.com/dubyte/groovedsp/main/install.sh | sudo bash
 ```
 
-This syncs the codebase to the Pi, compiles everything natively, installs systemd services, and starts the pipeline. Optionally, specify a custom SSH target and service user:
+This installs all dependencies, configures the HiFiBerry boot overlay, downloads the
+latest release, and sets up systemd services. **Reboot when finished:**
 
 ```bash
-./deploy.sh pi@vinyl.local             # custom host
-./deploy.sh dubyte@groovedsp.local groovedsp:groovedsp  # production user
+sudo reboot
 ```
 
-If Carla (the JACK host) is not found on the Pi, the script offers to clone and build it automatically.
+After reboot, open `http://groovedsp.local:5000` in a browser — the dashboard should
+be live. Verify from the terminal: `curl http://localhost:5000/status`.
 
-## Manual Setup (on the Pi)
+## Manual Install (from source)
 
-### 1. Install system dependencies
+If you prefer to build from source (e.g. for development or if no release is available):
 
 ```bash
+# 1. Install system dependencies
 sudo apt update
 sudo apt install -y jackd2 libjack-jackd2-0 git cargo rustc \
     build-essential alsa-utils python3-pip python3-venv
 sudo usermod -a -G audio $USER
-sudo reboot
-```
 
-### 2. Build Carla standalone
-
-```bash
-mkdir -p ~/Downloads/builds
-cd ~/Downloads/builds
+# 2. Build Carla standalone
+mkdir -p ~/Downloads/builds && cd ~/Downloads/builds
 git clone --recursive https://github.com/falkTX/Carla.git
-cd Carla
-make NOOPT=true HAVE_HYLIA=false -j$(nproc)
-sudo make install
-```
+cd Carla && make NOOPT=true HAVE_HYLIA=false -j$(nproc) && sudo make install
 
-### 3. Build and run Groove DSP
-
-```bash
+# 3. Clone and build Groove DSP
 git clone https://github.com/dubyte/groovedsp.git
 cd groovedsp
 cd plugins/svnr && cargo build --release && cd ../..
 mkdir -p ~/.ladspa && cp plugins/svnr/target/release/libsvnr.so ~/.ladspa/svnr.so
 python3 -m venv venv && source venv/bin/activate
 pip install -r requirements.txt
+
+# 4. Configure boot overlay (add to /boot/firmware/config.txt)
+#   dtparam=audio=off
+#   dtoverlay=vc4-kms-v3d,noaudio
+#   force_eeprom_read=0
+#   dtoverlay=hifiberry-dacplusadcpro
+
+# 5. Reboot
+sudo reboot
+
+# 6. After reboot, run manually or install services
 export CARLA_FRONTEND_PATH="$HOME/Downloads/builds/Carla/source/frontend"
 ./run.sh &
 python backend/run_web.py
 ```
 
-### 4. Boot config (`/boot/firmware/config.txt`)
+## Developer Deploy (from laptop)
 
-```ini
-dtparam=audio=off
-dtoverlay=vc4-kms-v3d,noaudio
-force_eeprom_read=0
-dtoverlay=hifiberry-dacplusadcpro
-```
-
-## Production Install (systemd)
-
-After manual setup, install as persistent services:
+If you're modifying the code and want to push to your Pi:
 
 ```bash
-sudo cp systemd/groovedsp.service /etc/systemd/system/
-sudo cp systemd/groovedsp-web.service /etc/systemd/system/
-sudo mkdir -p /etc/systemd/system/groovedsp.service.d
-sudo cp systemd/groovedsp.service.d/realtime.conf /etc/systemd/system/groovedsp.service.d/
-# Edit the service files to match your user, home, and Carla path
-sudo systemctl daemon-reload
-sudo systemctl enable --now groovedsp groovedsp-web
+./deploy.sh                           # sync, compile, install, restart
+./deploy.sh pi@vinyl.local            # custom SSH host
 ```
 
-The web dashboard will be available at `http://<pi-ip>:5000`.
-
-## .deb Package (for distribution)
-
-```bash
-./package_deb.sh        # cross-compiles for arm64, builds groovedsp.deb
-sudo apt install ./groovedsp.deb
-```
-
-Note: the `.deb` currently requires Carla to be pre-installed manually. See P0.1 in the improvement plan.
+See [DEVELOPMENT.md](DEVELOPMENT.md) for the full dev workflow.

@@ -69,17 +69,29 @@ The pipeline processes analog audio from your turntable phono pre-amplifier, dig
 
 ## 🛠️ Hardware Requirements & Setup
 
-- **Raspberry Pi 5** (4GB or 8GB RAM, official Active Cooler required).
-- **HiFiBerry DAC2 ADC Pro HAT** (combines stereo analog line-in and line-out).
-- **Official Raspberry Pi 27W USB-C Power Supply** (standard USB chargers can sag under Pi 5 real-time CPU spikes, causing audio dropouts).
-- **Turntable & Pre-amp**: Turntable $\rightarrow$ Phono Pre-amplifier $\rightarrow$ 3.5mm Stereo ADC Input (on the HiFiBerry HAT).
-- **Amplifier & Speakers**: RCA DAC Output (on the HiFiBerry HAT) $\rightarrow$ Audio Amplifier Input $\rightarrow$ Speakers.
+### Shopping List
+
+- **Raspberry Pi 5** (4GB or 8GB RAM) + official Active Cooler
+- **Official Raspberry Pi 27W USB‑C Power Supply** (standard chargers sag under real‑time CPU spikes)
+- **HiFiBerry DAC2 ADC Pro HAT** (stereo analog line‑in + line‑out)
+- **RCA‑to‑3.5mm stereo cable** (phono pre‑amp → HiFiBerry ADC input)
+- **Turntable + Phono Pre‑amplifier**
+- **Amplifier + Speakers**
 
 > [!TIP]
 > **Recommended Pre‑amp: iFi Zen Phono 3.** Its balanced XLR output can be adapted to RCA, and paired with a passive RCA switch it provides an **ultimate hardware bypass** — flip the switch to hear the raw vinyl without any DSP in the path.
 
+### Before You Start
+
+1. Flash **Raspberry Pi OS Lite (64‑bit)** to a microSD card using Raspberry Pi Imager.
+2. In Imager settings: enable SSH, set hostname (e.g. `groovedsp.local`), set username/password.
+3. Mount the HiFiBerry HAT on the Pi 5 GPIO header.
+4. Connect cabling: turntable → phono pre‑amp → RCA‑to‑3.5mm → HiFiBerry ADC input (3.5mm jack).
+5. Connect: HiFiBerry DAC output (RCA) → amplifier → speakers.
+6. Power on the Pi and connect via Ethernet or Wi‑Fi.
+
 > [!IMPORTANT]
-> **Wiring Configuration:** The 3.5mm jack on the HiFiBerry HAT is the **analog line-in ADC input** (connect your phono pre-amplifier here using an RCA-to-3.5mm adapter). The RCA jacks on the HiFiBerry HAT are the **analog line-out DAC output** (connect these to your speaker amplifier).
+> The 3.5mm jack is **analog line‑in** (ADC). The RCA jacks are **analog line‑out** (DAC).
 
 ---
 
@@ -114,16 +126,22 @@ Connect to your Raspberry Pi via SSH and run this single command:
 curl -sSL https://raw.githubusercontent.com/dubyte/groovedsp/main/install.sh | sudo bash
 ```
 
-**What this script does automatically:**
+**What this script does:**
 
-1. Installs the KXStudio Linux audio repositories and fetches the `carla-standalone` engine host.
-2. Modifies `/boot/firmware/config.txt` to safely disable onboard audio and initialize your HiFiBerry DAC2 ADC Pro HAT.
-3. Downloads the latest pre-compiled `.deb` package from this repository's GitHub Releases page.
-4. Installs the package, sets up the Python virtual environment, and enables the background services.
+1. Checks for the HiFiBerry HAT and warns if not present.
+2. Installs system dependencies and the Carla standalone JACK host.
+3. Configures `/boot/firmware/config.txt` with the HiFiBerry overlay.
+4. Downloads and installs the latest Groove DSP release.
+5. Enables systemd services to auto‑start on boot.
 
-Once the script finishes, **reboot your Raspberry Pi**.
+Once the script finishes, **reboot your Raspberry Pi:**
 
-When it powers back on, the Groove DSP audio pipeline and web dashboard will start automatically!
+```bash
+sudo reboot
+```
+
+After reboot, open `http://groovedsp.local:5000` in a browser — the dashboard should be live.
+Verify from the terminal: `curl http://localhost:5000/status`.
 
 ---
 
