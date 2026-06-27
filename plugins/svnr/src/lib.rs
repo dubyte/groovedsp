@@ -2121,6 +2121,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::assertions_on_constants)]
     fn test_lut_verification() {
         assert!(
             M_V_LUT[0] > 0.99 && M_V_LUT[0] < 1.01,
