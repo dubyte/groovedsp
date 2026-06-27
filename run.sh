@@ -36,7 +36,7 @@ while true; do
         sleep 2
     done
     echo "Card found."
-    CARD_NUM=$(aplay -l | grep -B1 "$AUDIO_CARD_PATTERN" | head -1 | grep -oP 'card \K[0-9]+')
+    CARD_NUM=$(aplay -l | grep -B1 "$AUDIO_CARD_PATTERN" | tail -1 | grep -oP 'card \K[0-9]+' || echo "0")
 
     # Set PGA input gain to -12dB to prevent ADC clipping.
     # The native SVNR algorithm expects roughly -18 to -12 dBFS RMS.
@@ -47,6 +47,11 @@ while true; do
         echo "Setting PGA input gain to ${PGA_GAIN_VAL}..."
         amixer -c $CARD_NUM cset name='PGA Gain Left' $PGA_GAIN_VAL > /dev/null 2>&1 || true
         amixer -c $CARD_NUM cset name='PGA Gain Right' $PGA_GAIN_VAL > /dev/null 2>&1 || true
+
+        # Set ADC digital capture volume to 0dB (unattenuated pass-through).
+        # Scale: min=0=-12dB, step=0.5dB, max=104=+40dB. Value 24 = 0dB.
+        echo "Setting ADC Capture Volume to 0dB (value 24)..."
+        amixer -c $CARD_NUM cset name='ADC Capture Volume' 24,24 > /dev/null 2>&1 || true
 
         # Verify ALSA ADC input is set to 3.5mm jack (VINL1/VINR1)
         LEFT_INPUT=$(amixer -c $CARD_NUM get 'ADC Left Input' 2>/dev/null | grep -o 'VINL[0-9]*' | head -1)
