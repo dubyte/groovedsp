@@ -102,7 +102,7 @@ The pipeline processes analog audio from your turntable phono pre-amplifier, dig
 | [run.sh](run.sh) | The main startup orchestrator. Waits for the HiFiBerry card, configures PGA gain and ADC capture volume, launches JACK2, starts the Carla engine host with the SVNR LADSPA plugin, and manages health monitoring and auto‑restart. |
 | [deploy.sh](deploy.sh) | One‑command dev‑to‑Pi deployment. Syncs code, compiles natively on the Pi, installs systemd services, restarts the pipeline. |
 | [config.txt](config.txt) | Firmware settings and overlays required to disable onboard/HDMI audio and enable the HiFiBerry HAT on the Pi 5. |
-| [plugins/svnr/](plugins/svnr/) | The Rust LADSPA plugin source. Unified V2 engine: Ephraim‑Malah MMSE gain, IMCRA noise tracking with continuous SPP, TKEO click detection with HPF derivative, cubic gap repair, silence gating, and frequency shelves — all in a single real‑time plugin. |
+| [plugins/svnr/](plugins/svnr/) | The Rust LADSPA plugin source. Single unified engine: time‑domain TKEO click detection with HPF derivative + cubic gap repair, frequency‑domain Ephraim‑Malah MMSE noise reduction with IMCRA continuous SPP tracking, silence gating, and continuous frequency shelves — all in one real‑time plugin. |
 | [backend/run_backend.py](backend/run_backend.py) | Connects to Carla's C++ shared library via Python `ctypes`, initializes the JACK audio engine, loads the SVNR LADSPA plugin, and registers the OSC parameter server for live control. |
 | [backend/apply_settings.py](backend/apply_settings.py) | Reads `config.json` and updates active JACK routing and plugin parameters dynamically without interrupting audio. |
 | [backend/run_web.py](backend/run_web.py) | Entry point to launch the Flask web server (production WSGI via waitress). |
@@ -149,7 +149,7 @@ Verify from the terminal: `curl http://localhost:5000/status`.
 
 Once the services are active, navigate to `http://<raspberry-pi-ip>:5000` (or `http://groovedsp.local:5000`) on any local device.
 
-The unified V2 engine is controlled by a single **Cleaning Strength** slider (0‑100%). No separate profiles or multi‑stage menus.
+The engine is controlled by a single **Cleaning Strength** slider (0‑100%). No separate profiles or multi‑stage menus. Processing happens in both domains simultaneously — time‑domain click repair and frequency‑domain noise reduction in one pass.
 
 ### Restoration Engine Toggle
 
