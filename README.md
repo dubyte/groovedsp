@@ -75,6 +75,9 @@ The pipeline processes analog audio from your turntable phono pre-amplifier, dig
 - **Turntable & Pre-amp**: Turntable $\rightarrow$ Phono Pre-amplifier $\rightarrow$ 3.5mm Stereo ADC Input (on the HiFiBerry HAT).
 - **Amplifier & Speakers**: RCA DAC Output (on the HiFiBerry HAT) $\rightarrow$ Audio Amplifier Input $\rightarrow$ Speakers.
 
+> [!TIP]
+> **Recommended Pre‑amp: iFi Zen Phono 3.** Its balanced XLR output can be adapted to RCA, and paired with a passive RCA switch it provides an **ultimate hardware bypass** — flip the switch to hear the raw vinyl without any DSP in the path.
+
 > [!IMPORTANT]
 > **Wiring Configuration:** The 3.5mm jack on the HiFiBerry HAT is the **analog line-in ADC input** (connect your phono pre-amplifier here using an RCA-to-3.5mm adapter). The RCA jacks on the HiFiBerry HAT are the **analog line-out DAC output** (connect these to your speaker amplifier).
 
