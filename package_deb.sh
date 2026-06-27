@@ -29,6 +29,7 @@ mkdir -p "$STAGE_DIR/lib/systemd/system"
 mkdir -p "$STAGE_DIR/etc/systemd/system/groovedsp.service.d"
 mkdir -p "$STAGE_DIR/opt/groovedsp/lib"
 mkdir -p "$STAGE_DIR/opt/groovedsp/frontend"
+mkdir -p "$STAGE_DIR/usr/share/doc/groovedsp/examples"
 
 echo "=== Step 4: Copying Binaries and Application Code ==="
 # Copy Rust compiled LADSPA library
