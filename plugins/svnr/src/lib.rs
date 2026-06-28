@@ -187,11 +187,12 @@ impl WlpDetector {
         self.mean_abs_error =
             self.alpha_mean * self.mean_abs_error + (1.0 - self.alpha_mean) * abs_err;
 
-        // Non-Gaussianity check: local excess kurtosis of prediction errors.
+        // Non-Gaussianity check: local kurtosis of prediction errors.
         // Mechanical clicks → isolated impulse errors (kurtosis ≫ 3).
         // Musical transients → structured correlated errors (kurtosis ~ 3).
+        // Gate: cheap magnitude test short-circuits before the f64 kurtosis loop.
         let n = self.err_hist_fill.min(16);
-        let is_spike = if n >= 8 {
+        let is_spike = n >= 8 && abs_err > 10.0 * self.mean_abs_error && abs_err > 0.0001 && {
             let mut m2 = 0.0_f64;
             let mut m4 = 0.0_f64;
             for i in 0..n {
@@ -202,10 +203,7 @@ impl WlpDetector {
             m2 /= n as f64;
             m4 /= n as f64;
             let kurt = if m2 > 1e-20 { m4 / (m2 * m2) } else { 0.0 };
-            let is_impulsive = kurt > 8.0;
-            abs_err > 10.0 * self.mean_abs_error && abs_err > 0.0001 && is_impulsive
-        } else {
-            false
+            kurt > 8.0
         };
 
         // LMS coefficient update (normalized step size)
@@ -492,7 +490,7 @@ fn apply_wlp_repair(
         for j in 1..k {
             a_new[j] = a[j] - lambda * a[k - j];
         }
-        a_new[k] = -lambda;
+        a_new[k] = lambda;
         a = a_new;
         e *= 1.0 - lambda * lambda;
     }
@@ -2074,6 +2072,73 @@ mod tests {
         // prediction error + kurtosis (no 3-sample TKEO window needed)
         let detected = detector.process(1.0);
         assert!(detected, "Spike was not detected by WLP");
+    }
+
+    #[test]
+    fn test_wlp_repair_block_impulse() {
+        // Regression: Levinson-Durbin sign bug made block-level detection a no-op.
+        // A 512-sample block with one impulse must flag the impulse sample.
+        let mut block = [0.0_f32; HOP_SIZE];
+        block[200] = 1.0;
+        let mut repaired = [false; HOP_SIZE];
+        apply_wlp_repair(&mut block, &mut repaired, 1.0, 0.0);
+        assert!(
+            repaired.iter().any(|&r| r),
+            "Block-level WLP repair must detect an isolated impulse"
+        );
+    }
+
+    #[test]
+    fn test_wlp_repair_no_false_on_sine() {
+        // A clean 500 Hz sine burst should NOT trigger click repair.
+        let mut block = [0.0_f32; HOP_SIZE];
+        for n in 0..HOP_SIZE {
+            block[n] = 0.5 * (2.0 * std::f32::consts::PI * 500.0 * n as f32 / 48000.0).sin();
+        }
+        let mut repaired = [false; HOP_SIZE];
+        apply_wlp_repair(&mut block, &mut repaired, 1.0, 0.0);
+        let repair_count = repaired.iter().filter(|&&r| r).count();
+        assert!(
+            repair_count == 0,
+            "Clean sine should not trigger click repair, got {} repairs",
+            repair_count
+        );
+    }
+
+    #[test]
+    fn test_wlp_repair_click_on_signal() {
+        // A click on top of a loud signal must be detected.
+        let mut block = [0.0_f32; HOP_SIZE];
+        for n in 0..HOP_SIZE {
+            block[n] = 0.3 * (2.0 * std::f32::consts::PI * 200.0 * n as f32 / 48000.0).sin();
+        }
+        block[200] += 1.0; // click on top of signal
+        let mut repaired = [false; HOP_SIZE];
+        apply_wlp_repair(&mut block, &mut repaired, 1.0, 0.0);
+        assert!(
+            repaired[200] || repaired[199] || repaired[201],
+            "Click on loud signal must be detected near sample 200"
+        );
+    }
+
+    #[test]
+    fn test_wlp_cii_on_clean_music() {
+        // CII should stay low on clean polyphonic music.
+        let mut detector = WlpDetector::new(48000);
+        for n in 0..1000 {
+            let val = 0.3
+                * ((2.0 * std::f32::consts::PI * 220.0 * n as f32 / 48000.0).sin()
+                    + (2.0 * std::f32::consts::PI * 440.0 * n as f32 / 48000.0).sin()
+                    + (2.0 * std::f32::consts::PI * 880.0 * n as f32 / 48000.0).sin());
+            detector.process(val);
+        }
+        // With kurtosis guard, CII on clean polyphonic music should be near zero.
+        // ponytail: generous threshold — tune tighter after real-vinyl validation.
+        assert!(
+            detector.cii < 0.2,
+            "CII on clean music was {}, expected < 0.2",
+            detector.cii
+        );
     }
 
     #[test]
