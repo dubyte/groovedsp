@@ -137,7 +137,7 @@ Backward pass (right→left): $\hat{x}[n] = \sum_{k=1}^{p} a_k \, x[n+k]$
 
 This replaces the previous Cubic Hermite interpolation, which produced a smooth but spectrally generic bridge. Janssen fills gap samples with the same spectral envelope as the local signal, eliminating the subtle spectral hole that Hermite left on pops larger than ~5 samples.
 
-**Cost:** ~10³ multiply‑adds per gap ($p=8$, 3 iterations, typical 15‑sample gap) — well within budget. Gaps ≤ 3 samples or with fewer than $p$ known samples on either side fall back to linear interpolation.
+**Cost:** ~10³ multiply‑adds per gap ($p=8$, 3 iterations, typical 15‑sample gap) — well within budget. Gaps with fewer than $p$ known samples on either side fall back to linear interpolation.
 
 The density of repaired samples is tracked as the **Crackle Intensity Index (CII)**, which dynamically scales up the high-frequency MMSE suppression strength during severe vinyl wear.
 

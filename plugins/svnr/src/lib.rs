@@ -634,9 +634,7 @@ fn apply_wlp_repair(
             let n_before = start - ctx_before_start;
             let n_after = ctx_after_end - (end + 1);
 
-            // ponytail: skip Janssen for tiny gaps (≤3 samples) — linear is
-            // indistinguishable and saves ~1k mul-adds per gap on dense crackle.
-            if gap_len > 3 && n_before >= LP_ORDER && n_after >= LP_ORDER {
+            if n_before >= LP_ORDER && n_after >= LP_ORDER {
                 // Enough context on both sides — estimate gap-local AR model
                 let mut r = [0.0_f64; LP_ORDER + 1];
                 for lag in 0..=LP_ORDER {
