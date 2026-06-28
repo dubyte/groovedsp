@@ -118,6 +118,16 @@ $$\text{Trigger if: } |e[n]| > T_{click} \cdot \sigma_e$$
 
 Levinson‑Durbin solves the normal equations $R\alpha = r$ in $O(p^2)$ per block — negligible in the 29µs budget.
 
+### Symmetry-Based Musical Transient Rejection
+
+After detection but before interpolation, each gap is checked for attack/decay symmetry. Mechanical clicks are Dirac‑like symmetric impulses (attack $\approx$ decay). Musical transients have a fast attack but slow, exponential, asymmetric decay from instrument resonance.
+
+The check computes the absolute slope over $k=4$ samples on each side of the gap:
+$$s_L = |x[g_{start}-1] - x[g_{start}-1-k]|, \quad s_R = |x[g_{end}+1+k] - x[g_{end}+1]|$$
+If $\min(s_L, s_R) / \max(s_L, s_R) < 0.4$, the gap is asymmetric — a musical transient — and the repair is cancelled. This is a direct implementation of the SugarCube SC‑1's envelope symmetry heuristic (§5.2 of the SOTA survey).
+
+**Cost:** ~6 multiplies per gap. **Expected:** eliminates false positives on percussion/brass that survive the kurtosis gate.
+
 ### Gap-Spanning Cubic Hermite Interpolation
 
 When a crackle spike is detected, the region is dilated slightly to cover the transient shoulders. The entire corrupted gap is surgically removed and replaced using **Cubic Hermite Interpolation** anchored by the uncorrupted boundaries. This prevents the derivative discontinuities (clicks) caused by simple linear interpolation.

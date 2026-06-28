@@ -126,7 +126,7 @@ Python code must use `os.path.expanduser("~/.config/groovedsp")`, not repo-local
 - Real-time safe: DSP audio loop uses lock-free atomic variables (`std::sync::atomic`) with `Ordering::Release`/`Ordering::Acquire` for status reporting
 - NEON autovectorization: compiled with `RUSTFLAGS="-C target-cpu=cortex-a76"` in deploy.sh and package_deb.sh
 - When modifying DSP routines, add concise comments explaining the physical/mathematical principle
-- Key tuning constants: WLP threshold curve `12.0*(1.0-0.5*click_sense)`, `5.0*(1.0-0.5*crackle_sense)`; α_dd=0.92; MCRA freeze α_d=1.0; crest factor guard mixing at `0.4` for blocks with crest>7; transient MMSE kill (strength ×0.0) on spectral-flux-detected onsets. See `docs/mathematics.md` §7 for full verified stack (H2+H3+H4+H5+H12+H13).
+- Key tuning constants: WLP threshold curve `12.0*(1.0-0.5*click_sense)`, `5.0*(1.0-0.5*crackle_sense)`; symmetry slope-ratio threshold `0.4` (min/max < 0.4 → asymmetric → reject); α_dd=0.92; MCRA freeze α_d=1.0; crest factor guard mixing at `0.4` for blocks with crest>7; transient MMSE kill (strength ×0.0) on spectral-flux-detected onsets. See `docs/mathematics.md` §7 for full verified stack (H2+H3+H4+H5+H12+H13).
 
 ## Validation & Tuning Workflows
 

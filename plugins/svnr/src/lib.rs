@@ -424,6 +424,60 @@ fn apply_bin_gain(
     (fft_re * target_gain, fft_im * target_gain)
 }
 
+/// Symmetry heuristic: reject gaps where the slope on both sides differs
+/// by more than 2.5× (attack ≫ decay = musical transient, not a click).
+/// Mechanical clicks are symmetric Dirac-like impulses; musical transients
+/// have fast attack + slow exponential decay.
+#[inline]
+fn apply_symmetry_reject(block: &[f32; HOP_SIZE], repaired: &mut [bool]) {
+    // ponytail: fixed k=4 slope window. Larger windows (k=8) capture
+    // more context but risk false symmetry on vibrato/slurs; tune if needed.
+    const SYM_K: usize = 4;
+    let mut n = 1;
+    while n < HOP_SIZE - 2 {
+        if repaired[n] {
+            let gap_start = n;
+            let mut gap_end = n;
+            while gap_end < HOP_SIZE - 2 && repaired[gap_end] {
+                gap_end += 1;
+            }
+            gap_end -= 1;
+
+            let left_slope = if gap_start > SYM_K {
+                (block[gap_start - 1] - block[gap_start - 1 - SYM_K]).abs()
+            } else {
+                0.0
+            };
+            let right_slope = if gap_end + 1 + SYM_K < HOP_SIZE {
+                (block[gap_end + 1 + SYM_K] - block[gap_end + 1]).abs()
+            } else {
+                0.0
+            };
+
+            // Ratio check: if one slope < 0.4× the other, it's asymmetric.
+            // Only default to symmetric when BOTH slopes are zero (block
+            // boundaries) — one-sided zero (flat before attack) IS asymmetric.
+            let min_s = left_slope.min(right_slope);
+            let max_s = left_slope.max(right_slope);
+            let is_asymmetric = if max_s < 1e-10 {
+                false // both effectively zero → can't tell, keep repair
+            } else {
+                (min_s / max_s) < 0.4
+            };
+
+            if is_asymmetric {
+                for i in gap_start..=gap_end {
+                    repaired[i] = false;
+                }
+            }
+
+            n = gap_end + 1;
+        } else {
+            n += 1;
+        }
+    }
+}
+
 #[inline]
 fn apply_wlp_repair(
     block: &mut [f32; HOP_SIZE],
@@ -546,6 +600,12 @@ fn apply_wlp_repair(
         }
     }
     repaired.copy_from_slice(&dilated);
+
+    // Pass 1.6: Symmetry heuristic — reject musical transients.
+    // Mechanical clicks are symmetric impulses (attack ≈ decay); musical
+    // transients have fast attack + slow exponential decay (asymmetric).
+    // SugarCube SC-1 uses this to avoid dulling percussion.
+    apply_symmetry_reject(block, repaired);
 
     // Pass 2: Gap-spanning Cubic Hermite Interpolation
     let mut n = 1;
@@ -2292,6 +2352,52 @@ mod tests {
             M_V_LUT[0] > 0.99 && M_V_LUT[0] < 1.01,
             "LUT[0] should be ~1.0, was {}",
             M_V_LUT[0]
+        );
+    }
+
+    #[test]
+    fn test_symmetry_rejects_musical_transient() {
+        // A musical transient: fast attack, slow exponential decay.
+        // The symmetry heuristic should reject it (asymmetric → musical, not click).
+        let mut block = [0.0_f32; HOP_SIZE];
+        // Build a snare-like transient: instant attack, 50ms decay
+        for n in 200..HOP_SIZE {
+            let t = (n - 200) as f32 / 48000.0; // seconds
+            block[n] = 0.8 * (-t / 0.05).exp(); // exp decay, 50ms
+        }
+        block[200] = 0.8; // instant attack
+        let mut repaired = [false; HOP_SIZE];
+        // Manually mark a gap around the transient as if WLP detected it
+        for i in 198..=202 {
+            repaired[i] = true;
+        }
+        // Apply only the symmetry pass
+        apply_symmetry_reject(&block, &mut repaired);
+        // After symmetry rejection, the gap should be cleared (no repair)
+        let repair_count = repaired.iter().filter(|&&r| r).count();
+        assert!(
+            repair_count == 0,
+            "Musical transient should be rejected by symmetry, got {} repairs",
+            repair_count
+        );
+    }
+
+    #[test]
+    fn test_symmetry_keeps_symmetric_click() {
+        // A symmetric impulse on a flat background should NOT be rejected.
+        let mut block = [0.1_f32; HOP_SIZE]; // flat DC-ish background
+        block[200] = 0.9; // impulse jump: 0.1 → 0.9, then 0.9 → 0.1
+        block[203] = 0.1; // symmetric return, ~3 samples wide
+        let mut repaired = [false; HOP_SIZE];
+        for i in 198..=204 {
+            repaired[i] = true;
+        }
+        apply_symmetry_reject(&block, &mut repaired);
+        // Symmetric impulse must NOT be rejected
+        let repair_count = repaired.iter().filter(|&&r| r).count();
+        assert!(
+            repair_count > 0,
+            "Symmetric click should NOT be rejected by symmetry, got 0 repairs"
         );
     }
 }
