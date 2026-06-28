@@ -18,8 +18,7 @@ interrupted session can resume from it alone.
 
 **Where we are:** harness built & verified on the Pi (cortex-a76). v2.1.1 synthetic
 baseline (L50) recorded. **H1 FALSIFIED** (floor clamp is a no-op on realistic
-signals — see H1 row below); reverted. **Now running P2 → H2** (reintroduce the
-L001 `0.5*` half-sensitivity in `apply_tkeo_repair` thresholds). Branch:
+signals — see H1 row below); reverted. **H2 VERIFIED** (musicality win, B_tilt guard fail→pass, see H2 row below). **Now running P2 → H3** (reintroduce the L003 crest-factor guard in `apply_tkeo_repair`: crest>7 / 30%-reduction / mix-0.4-toward-mean). Branch:
 `feature/svg-harness-baseline`.
 
 **Branch / commit hygiene:** all harness + ledger state is committed on
@@ -145,9 +144,14 @@ These three become the top P1 hypotheses next session, measured (not assumed).
   realistic levels. Reverted lib.rs to the original `0.001/0.5` clamp to keep the
   baseline pristine for H2+. (The clamp is still a latent inconsistency with
   `apply_settings.py` — a separate cleanup, out of scope for this tuning loop.)
-- **H2 [DSP/MUS]** — reintroduce L001 `0.5*` in `apply_tkeo_repair` thresholds
-  (`12*(1-0.5*s)` / `5*(1-0.5*s)`). At click=0.5 → thr 9.0 (now 6.0); predict A_pres
-  min↑ (fewer clean transients repaired), R_click flat-or-up on actual dust.
+- **H2 [DSP/MUS]** — **VERIFIED 2026-06-27 (musicality win, corrected prediction).**
+  Reintroduced L001 `0.5*` half-sensitivity: `12*(1-0.5*click_sense)` /
+  `5*(1-0.5*crackle_sense)`. **A/B vs baseline @ L50:** B_tilt 2-8k
+  −1.928→**−1.483** (guard FAIL→**PASS**) — less treble dulling. O_sup
+  13.9→13.5% (marginally better). A_pres min 0.453 unchanged (prediction was
+  wrong — the worst transient smear is NOT from TKEO over-repair; H3/H4 are
+  the real levers). R_click 6.7→5.0% (−1 click, noise-level). M_noise, L_loud,
+  H_gate flat. **No guard regressions.** Kept.
 - **H3 [DSP/MUS]** — reintroduce L003 crest-guard (crest>7 / 30%-reduction / mix-0.4).
   Targets the min A_pres 0.45 onset-smear directly.
 - **H4 [DSP/MUS]** — decouple CII from musical transients: TkeoDetector fires on
