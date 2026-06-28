@@ -359,10 +359,13 @@ fn apply_bin_gain(
         gamma = gamma.max(1000.0 * (1.0 - ratio));
     }
 
-    // DD a priori SNR uses λ_d(k,l) (current noise estimate) rather than
-    // λ_d(k,l−1). Since MCRA updates slowly (α_d ∈ [0.85, 0.996]), the
-    // frame‑to‑frame change is negligible (<0.1 dB impact on gain).
-    let alpha_dd = 0.98;
+    // DD a priori SNR: blends previous-frame clean magnitude with current
+    // instantaneous SNR. α_dd=0.92 (was 0.98): faster transient tracking.
+    // At 0.98, the tracker needs ~50 frames (133ms) to reach 63% of a new
+    // onset level — that smears transients (A_pres min 0.77). At 0.92,
+    // ~12 frames (32ms) — 4× faster. Risk: slightly noisier noise estimate.
+    // Predicted: A_pres min↑; guard O_sup, M_noise, B_tilt.
+    let alpha_dd = 0.92;
     let prev_clean_sq = *prev_clean_mag * *prev_clean_mag;
     let xi = alpha_dd * (prev_clean_sq / noise_sq) + (1.0 - alpha_dd) * (gamma - 1.0).max(0.0);
 
@@ -416,7 +419,11 @@ fn apply_tkeo_repair(
     let pre_sq: f32 = block.iter().map(|x| x * x).sum();
     let pre_rms = (pre_sq / HOP_SIZE as f32).sqrt();
     let pre_peak = block.iter().fold(0.0f32, |m, &x| m.max(x.abs()));
-    let crest_before = if pre_rms > 1e-10 { pre_peak / pre_rms } else { 1.0 };
+    let crest_before = if pre_rms > 1e-10 {
+        pre_peak / pre_rms
+    } else {
+        1.0
+    };
 
     let mut hpf = [0.0; HOP_SIZE];
     for n in 1..HOP_SIZE {
@@ -525,7 +532,11 @@ fn apply_tkeo_repair(
         let sq: f32 = block.iter().map(|x| x * x).sum();
         let after_rms = (sq / HOP_SIZE as f32).sqrt();
         let after_peak = block.iter().fold(0.0f32, |m, &x| m.max(x.abs()));
-        let crest_after = if after_rms > 1e-10 { after_peak / after_rms } else { 1.0 };
+        let crest_after = if after_rms > 1e-10 {
+            after_peak / after_rms
+        } else {
+            1.0
+        };
         if crest_after < crest_before * 0.7 {
             let mean = block.iter().sum::<f32>() / HOP_SIZE as f32;
             for x in block.iter_mut() {
