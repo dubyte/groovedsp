@@ -351,8 +351,9 @@ impl McraState {
         for i in 0..BINS {
             let spp = p_refined[i];
 
-            // Dynamic tracking freeze (continuous SPP replaces binary decision)
-            // H5: true freeze at 1.0 (use MCRA_ALPHA_D_SLOW). Complete freeze
+            // H5 (MCRA freeze): lock noise estimate at α_d=1.0 when music
+            // is present. Prevents sustained notes from being absorbed into
+            // the noise floor over time.
             // locks the noise estimate at the learned lead-in level so MMSE gain
             // works as designed — suppressing relative to actual noise, not creeping
             // up during music. Rung (i): retune a constant.
@@ -435,7 +436,9 @@ fn apply_wlp_repair(
         return;
     }
 
-    // H2: half-sensitivity curve
+    // Click/crackle thresholds: half-sensitivity curve.
+    // At max sensitivity (s=1.0), threshold = 6.0 instead of linear ramp's 0.01,
+    // preventing false triggers on musical transients.
     let click_threshold = if click_sense > 0.0 {
         12.0 * (1.0 - 0.5 * click_sense).max(0.01)
     } else {
@@ -449,7 +452,9 @@ fn apply_wlp_repair(
 
     repaired.fill(false);
 
-    // H3: crest-factor guard — capture pre-repair crest for the guard check
+    // Crest-factor guard: if repair crushes a block with crest >7 by >30%,
+    // blend 40% back toward the block mean to preserve musical punch.
+    // With the kurtosis gate in WLP, this is now a safety net.
     let pre_sq: f32 = block.iter().map(|x| x * x).sum();
     let pre_rms = (pre_sq / HOP_SIZE as f32).sqrt();
     let pre_peak = block.iter().fold(0.0f32, |m, &x| m.max(x.abs()));
@@ -584,7 +589,7 @@ fn apply_wlp_repair(
         }
     }
 
-    // H3: crest-factor guard
+    // Crest-factor guard (post-repair check)
     if crest_before > 7.0 {
         let sq: f32 = block.iter().map(|x| x * x).sum();
         let after_rms = (sq / HOP_SIZE as f32).sqrt();
@@ -1331,7 +1336,7 @@ fn process_stereo(
 
             let mut strength_l = strength * corr_factor;
             if plugin.left.transient_hold > 0 {
-                strength_l *= 0.0; // kill MMSE on transients (H13: A_pres 0.777→0.838)
+                strength_l *= 0.0; // H13: kill MMSE on transient frames to prevent onset smearing
             }
             let mut strength_r = strength * corr_factor;
             if plugin.right.transient_hold > 0 {
@@ -1363,12 +1368,10 @@ fn process_stereo(
             // Teager-Kaiser Energy scaling:
             // Scales high-frequency target based on real-time Crackle Intensity Index.
             // When crackles are actively detected, subtraction strength is dynamically boosted.
-            // H4: CII dampening on musical-transient blocks. WlpDetector
-            // uses kurtosis to suppress non-impulsive errors, producing lower
-            // CII on musical attacks than TKEO did. This dampening is now a
-            // safety net rather than the primary defense.
-            // When spectral-flux transient flag is active, only 20% of CII
-            // passes through.
+            // H4 (CII dampening): WlpDetector's kurtosis gate already suppresses
+            // non-impulsive errors, producing lower CII on musical attacks than
+            // TKEO did. On spectral-flux transient blocks, only 20% of CII
+            // passes through as a safety net — prevents treble dulling.
             let cii_l = plugin.left.wlp.cii;
             let cii_r = plugin.right.wlp.cii;
             let trans_l = is_transient_l || plugin.left.transient_hold > 0;
