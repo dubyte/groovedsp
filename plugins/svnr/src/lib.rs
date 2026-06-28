@@ -310,9 +310,14 @@ impl McraState {
             let spp = p_refined[i];
 
             // Dynamic tracking freeze (continuous SPP replaces binary decision)
-            // When spp = 1.0 (music/speech active), alpha_d = 0.996 (near freeze).
-            // During silence, spp = 0.0, alpha_d drops to 0.85, updating the noise floor fast.
-            let alpha_d = 0.996 * spp + 0.85 * (1.0 - spp);
+            // H5: use the declared MCRA_ALPHA_D_SLOW=1.0 (true freeze) instead of
+            // the previous inline 0.996 (near-freeze, leaked ~0.4%/frame). A complete
+            // freeze locks the noise estimate at its properly-learned level through the
+            // whole playback, so the MMSE gain actually suppresses relative to noise.
+            // The old 0.996 let the estimate creep up, converging gamma→1 and killing
+            // all suppression — the root cause of the zero-noise-reduction flatline.
+            // Rung (i): retune a constant.
+            let alpha_d = MCRA_ALPHA_D_SLOW * spp + MCRA_ALPHA_D_FAST * (1.0 - spp);
 
             let power = magnitudes[i] * magnitudes[i];
             self.noise_est[i] = alpha_d * self.noise_est[i] + (1.0 - alpha_d) * power;
