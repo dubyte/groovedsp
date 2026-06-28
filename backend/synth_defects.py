@@ -98,9 +98,11 @@ def main():
     defects = []
     clicks = []
 
-    # --- dust clicks: 4-8 sample impulses across amplitude buckets ---
-    # Widened from 1-3 (2026-06-28): real vinyl dust clicks are 80-170 µs,
-    # not single-sample impulses. Narrow model was invisible to MMSE chain.
+    # --- dust clicks: 8-20 sample decaying impulses across amplitude buckets ---
+    # Real vinyl dust clicks ring through the stylus cantilever (160-420 µs,
+    # resonant peak 4-10 kHz). Narrow 1-8 sample rectangular impulses have
+    # flat spectra invisible to MMSE. Decaying exponential envelope adds
+    # spectral structure that MMSE+MCRA should recognize as suppressible.
     n_clicks = 60
     # keep clicks away from the very start/end of the music region
     idx_pool = rng.choice(need - 2000, size=n_clicks, replace=False) + 1000
@@ -108,9 +110,10 @@ def main():
     for j, ci in enumerate(idx_pool):
         bname, db = buckets[j % len(buckets)]
         amp = 10.0 ** (db / 20.0)
-        width = int(rng.integers(4, 9))  # 4-8 sample impulse (80-170 µs @ 48k)
+        width = int(rng.integers(8, 21))  # 8-20 samples (160-420 µs @ 48k)
+        env = np.exp(-np.arange(width) / (width * 0.25)).astype(np.float32)
         for k in range(width):
-            synth_music[:, ci + k] += amp
+            synth_music[:, ci + k] += amp * env[k]
         defects.append(
             {
                 "type": "dust",
