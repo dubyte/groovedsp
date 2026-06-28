@@ -11,11 +11,20 @@ the anchor; real-vinyl remains the P3 final-validation step only.
 
 ---
 
-## ▶ RESUME HERE (read this first if the session was interrupted)
+## ▶ HOW TO CONTINUE (updated every ledger write — read this first)
+
+This block is the live status. It is rewritten whenever the ledger changes so a fresh/
+interrupted session can resume from it alone.
 
 **Where we are:** harness built & verified on the Pi (cortex-a76). v2.1.1 synthetic
-baseline at level 50 is recorded. Next is **P2** — apply hypothesis **H1** (drop the
-`lib.rs` floor clamp), re-run the harness, compare vs the baseline.
+baseline (L50) recorded. **H1 FALSIFIED** (floor clamp is a no-op on realistic
+signals — see H1 row below); reverted. **Now running P2 → H2** (reintroduce the
+L001 `0.5*` half-sensitivity in `apply_tkeo_repair` thresholds). Branch:
+`feature/svg-harness-baseline`.
+
+**Branch / commit hygiene:** all harness + ledger state is committed on
+`feature/svg-harness-baseline`. Each verified hypothesis gets its own commit there.
+Do NOT push or merge to `main` until a full A/B+real-vinyl pass is done.
 
 **Artifacts that survive on the Pi (`dubyte@groovedsp.local`):**
 
@@ -112,11 +121,14 @@ Do NOT re-propose blindly — confirm against the synthetic baseline first:
   `5.0*(1.0-crackle_sense)` — the `0.5*` factor is ABSENT. At max sensitivity the threshold
   collapses to the `1e-5/1e-6` floor → over-triggers on everything. Either the ledger is
   wrong or this silently reverted. [DSP]/[MUS].
-- **L002 (gain floor 0.001→0.00001):** `apply_settings.py` correctly sends
-  `10**(-3-2*level)` (down to 1e-5 at level 100), BUT `lib.rs` run_svnr clamps
-  `floor_val` to `[0.001, 0.5]` (lines ~1568). So every adaptive floor <0.001 is clamped to
-  0.001 and never reaches the DSP. L002's intent is DEFEATED by the clamp. [MATH] —
-  highest-leverage finding: the user's "level 100" floor is actually 0.001.
+- **L002 (gain floor 0.001→0.00001):** `apply_settings.py` sends `10**(-3-2*level)`
+  (down to 1e-5 at level 100), but `lib.rs` `run_svnr` clamps `floor_val` to
+  `[0.001, 0.5]`. **H1 (below) tested removing the clamp: ZERO metric change at L50
+  AND at L100/adapt=0 (floor 0.001 vs 1e-5 bit-identical).** The effective floor in
+  `apply_bin_gain` is `noise_val * floor_val`, which only bites in digital silence; on
+  music+clicks the MMSE gain + alpha dominate and the attenuated magnitude never falls
+  near it. So L002's *premise* (deep suppression was being clamped) was wrong — the
+  floor was never the bottleneck. Downgraded to a latent cleanup, not a tuning win.
 - **L003 (crest-factor guard):** ledger/doc/AGENTS.md describe a crest>7 / 30%-reduction /
   mix-0.4-toward-mean guard. `rg "crest"` over lib.rs → NONE. The guard is ABSENT from
   code (never committed or removed). [DSP]/[MUS].
@@ -125,9 +137,14 @@ These three become the top P1 hypotheses next session, measured (not assumed).
 
 ### Hypothesis queue (P1, ranked by leverage÷risk, all need synthetic A/B before commit)
 
-- **H1 [MATH, highest]** — drop `lib.rs` floor clamp `[0.001..0.5]`↘`[1e-5..0.5]`. The
-  adaptive `10**(-3-2*lvl)` floor is being clamped out; predict R_click↑↑ + H_gate↑,
-  guard B_tilt/L_loud/A_pres in spec. Smallest rung (i).
+- **H1 [MATH]** — **REVERTED 2026-06-27 (falsified, not a bug).** Dropped `lib.rs`
+  `floor_val` clamp `[0.001..0.5]`→`[1e-5..0.5]`. Synthetic A/B @ L50: all 8 metrics
+  bit-identical to baseline. Isolation @ L100 adapt=0, `--floor 0.001` vs `--floor 1e-5`:
+  also identical. Root cause: effective floor = `noise_val * floor_val` only ever bites
+  in digital silence; on music/hiss the MMSE gain + α dominate. The clamp is inert for
+  realistic levels. Reverted lib.rs to the original `0.001/0.5` clamp to keep the
+  baseline pristine for H2+. (The clamp is still a latent inconsistency with
+  `apply_settings.py` — a separate cleanup, out of scope for this tuning loop.)
 - **H2 [DSP/MUS]** — reintroduce L001 `0.5*` in `apply_tkeo_repair` thresholds
   (`12*(1-0.5*s)` / `5*(1-0.5*s)`). At click=0.5 → thr 9.0 (now 6.0); predict A_pres
   min↑ (fewer clean transients repaired), R_click flat-or-up on actual dust.
