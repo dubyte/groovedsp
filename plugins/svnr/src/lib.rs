@@ -444,25 +444,27 @@ fn apply_symmetry_reject(block: &[f32; HOP_SIZE], repaired: &mut [bool]) {
             gap_end -= 1;
 
             let left_slope = if gap_start > SYM_K {
-                (block[gap_start - 1] - block[gap_start - 1 - SYM_K]).abs()
+                Some((block[gap_start - 1] - block[gap_start - 1 - SYM_K]).abs())
             } else {
-                0.0
+                None // block boundary — can't measure left side
             };
             let right_slope = if gap_end + 1 + SYM_K < HOP_SIZE {
-                (block[gap_end + 1 + SYM_K] - block[gap_end + 1]).abs()
+                Some((block[gap_end + 1 + SYM_K] - block[gap_end + 1]).abs())
             } else {
-                0.0
+                None // block boundary — can't measure right side
             };
 
             // Ratio check: if one slope < 0.4× the other, it's asymmetric.
-            // Only default to symmetric when BOTH slopes are zero (block
-            // boundaries) — one-sided zero (flat before attack) IS asymmetric.
-            let min_s = left_slope.min(right_slope);
-            let max_s = left_slope.max(right_slope);
-            let is_asymmetric = if max_s < 1e-10 {
-                false // both effectively zero → can't tell, keep repair
-            } else {
-                (min_s / max_s) < 0.4
+            // Only compute when BOTH sides are measurable. If either side is
+            // None (block boundary), we can't judge → keep the repair.
+            let is_asymmetric = match (left_slope, right_slope) {
+                (Some(l), Some(r)) => {
+                    let min_s = l.min(r);
+                    let max_s = l.max(r);
+                    // Both effectively zero (flat signal) → can't judge → keep
+                    max_s > 1e-10 && (min_s / max_s) < 0.4
+                }
+                _ => false, // boundary → can't measure both sides → keep
             };
 
             if is_asymmetric {
@@ -2358,22 +2360,20 @@ mod tests {
     #[test]
     fn test_symmetry_rejects_musical_transient() {
         // A musical transient: fast attack, slow exponential decay.
-        // The symmetry heuristic should reject it (asymmetric → musical, not click).
+        // Gap sits on the decay flank so left_slope reads the steep rise
+        // and right_slope reads the near-flat tail — real asymmetry.
         let mut block = [0.0_f32; HOP_SIZE];
-        // Build a snare-like transient: instant attack, 50ms decay
-        for n in 200..HOP_SIZE {
-            let t = (n - 200) as f32 / 48000.0; // seconds
-            block[n] = 0.8 * (-t / 0.05).exp(); // exp decay, 50ms
-        }
         block[200] = 0.8; // instant attack
+        for n in 201..HOP_SIZE {
+            let t = (n - 200) as f32 / 48000.0;
+            block[n] = 0.8 * (-t / 0.05).exp(); // 50ms decay
+        }
         let mut repaired = [false; HOP_SIZE];
-        // Manually mark a gap around the transient as if WLP detected it
-        for i in 198..=202 {
+        // Gap on the decay flank (after the attack)
+        for i in 202..=206 {
             repaired[i] = true;
         }
-        // Apply only the symmetry pass
         apply_symmetry_reject(&block, &mut repaired);
-        // After symmetry rejection, the gap should be cleared (no repair)
         let repair_count = repaired.iter().filter(|&&r| r).count();
         assert!(
             repair_count == 0,
@@ -2383,21 +2383,23 @@ mod tests {
     }
 
     #[test]
-    fn test_symmetry_keeps_symmetric_click() {
-        // A symmetric impulse on a flat background should NOT be rejected.
-        let mut block = [0.1_f32; HOP_SIZE]; // flat DC-ish background
-        block[200] = 0.9; // impulse jump: 0.1 → 0.9, then 0.9 → 0.1
-        block[203] = 0.1; // symmetric return, ~3 samples wide
+    fn test_symmetry_keeps_click_on_slope() {
+        // Symmetric impulse on a linear ramp: both sides have equal slope.
+        // This exercises the ratio path (min/max ≈ 1.0 > 0.4 → keep),
+        // unlike the old test which hit the both-zero escape hatch.
+        let mut block = [0.0_f32; HOP_SIZE];
+        for n in 0..HOP_SIZE {
+            block[n] = n as f32 * 1e-3; // constant slope
+        }
+        block[200] += 1.0; // symmetric impulse on the ramp
         let mut repaired = [false; HOP_SIZE];
-        for i in 198..=204 {
+        for i in 195..=205 {
             repaired[i] = true;
         }
         apply_symmetry_reject(&block, &mut repaired);
-        // Symmetric impulse must NOT be rejected
-        let repair_count = repaired.iter().filter(|&&r| r).count();
         assert!(
-            repair_count > 0,
-            "Symmetric click should NOT be rejected by symmetry, got 0 repairs"
+            repaired.iter().any(|&r| r),
+            "Symmetric click on slope must not be rejected"
         );
     }
 }

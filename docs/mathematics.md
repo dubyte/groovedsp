@@ -124,9 +124,9 @@ After detection but before interpolation, each gap is checked for attack/decay s
 
 The check computes the absolute slope over $k=4$ samples on each side of the gap:
 $$s_L = |x[g_{start}-1] - x[g_{start}-1-k]|, \quad s_R = |x[g_{end}+1+k] - x[g_{end}+1]|$$
-If $\min(s_L, s_R) / \max(s_L, s_R) < 0.4$, the gap is asymmetric — a musical transient — and the repair is cancelled. This is a direct implementation of the SugarCube SC‑1's envelope symmetry heuristic (§5.2 of the SOTA survey).
+If $\min(s_L, s_R) / \max(s_L, s_R) < 0.4$, the gap is asymmetric — a musical transient — and the repair is cancelled. Inspired by envelope-symmetry transient rejection (cf. SugarCube SC‑1's stated design). At block boundaries where one side is unmeasurable, the repair is kept (can't judge).
 
-**Cost:** ~6 multiplies per gap. **Expected:** eliminates false positives on percussion/brass that survive the kurtosis gate.
+**Cost:** ~4 subtractions + 1 division per gap. **Expected:** eliminates false positives on percussion/brass that survive the kurtosis gate.
 
 ### Gap-Spanning Cubic Hermite Interpolation
 
