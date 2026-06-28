@@ -136,8 +136,8 @@ Three standard procedures for verifying changes before deploying live.
 
 ```bash
 # On the Pi — which binary is running?
-strings /usr/lib/ladspa/svnr.so | grep svnr_v
-# Returns e.g. "svnr_v2.2.0" — must match the committed VERSION in lib.rs
+strings /usr/lib/ladspa/svnr.so | grep "SVNR.*v2"
+# Returns e.g. "Surface Vinyl Noise Reduction (SVNR) v2.2.1" — must match the committed VERSION in lib.rs
 ```
 
 ### 2. Synthetic harness A/B (offline, reproducible)

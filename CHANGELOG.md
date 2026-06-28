@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [2.2.1] - 2026-06-28
+
+### Fixed
+
+- **LADSPA label regression** — `svnr_v2.2.0` label changed JACK port names to
+  `svnr_v2.2.0:Input`, breaking `run.sh` port detection. Reverted label to `svnr`;
+  version now only in `name` field for display.
+
 ## [2.2.0] - 2026-06-28
 
 ### Added
