@@ -634,7 +634,9 @@ fn apply_wlp_repair(
             let n_before = start - ctx_before_start;
             let n_after = ctx_after_end - (end + 1);
 
-            if n_before >= LP_ORDER && n_after >= LP_ORDER {
+            // ponytail: skip Janssen for tiny gaps (≤3 samples) — linear is
+            // indistinguishable and saves ~1k mul-adds per gap on dense crackle.
+            if gap_len > 3 && n_before >= LP_ORDER && n_after >= LP_ORDER {
                 // Enough context on both sides — estimate gap-local AR model
                 let mut r = [0.0_f64; LP_ORDER + 1];
                 for lag in 0..=LP_ORDER {
@@ -646,7 +648,7 @@ fn apply_wlp_repair(
                         count += 1;
                     }
                     // After gap — pairs entirely in known region
-                    let after_lo = (end + 1 + lag).max(end + 1);
+                    let after_lo = end + 1 + lag;
                     for i in after_lo..ctx_after_end {
                         acc += (block[i] as f64) * (block[i - lag] as f64);
                         count += 1;
@@ -670,6 +672,7 @@ fn apply_wlp_repair(
                         lambda -= a[j] * r[k - j];
                     }
                     lambda /= e.max(1e-20);
+                    lambda = lambda.clamp(-1.0, 1.0);
                     let mut anew = [0.0_f64; LP_ORDER + 1];
                     anew[0] = 1.0;
                     for j in 1..k {
@@ -698,8 +701,7 @@ fn apply_wlp_repair(
                     for i in start..=end {
                         let mut pred = 0.0_f32;
                         for k in 0..LP_ORDER {
-                            let idx = i as isize - 1 - k as isize;
-                            pred += ar[k] * if idx >= 0 { block[idx as usize] } else { 0.0 };
+                            pred += ar[k] * block[i - 1 - k];
                         }
                         block[i] = pred;
                     }
@@ -707,8 +709,7 @@ fn apply_wlp_repair(
                     for i in (start..=end).rev() {
                         let mut pred = 0.0_f32;
                         for k in 0..LP_ORDER {
-                            let idx = i + 1 + k;
-                            pred += ar[k] * if idx < HOP_SIZE { block[idx] } else { 0.0 };
+                            pred += ar[k] * block[i + 1 + k];
                         }
                         block[i] = pred;
                     }
