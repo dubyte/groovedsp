@@ -1274,11 +1274,11 @@ fn process_stereo(
 
             let mut strength_l = strength * corr_factor;
             if plugin.left.transient_hold > 0 {
-                strength_l *= 0.4; // ease off subtraction on transients
+                strength_l *= 0.0; // kill MMSE on transients (H13: A_pres 0.777→0.838)
             }
             let mut strength_r = strength * corr_factor;
             if plugin.right.transient_hold > 0 {
-                strength_r *= 0.4;
+                strength_r *= 0.0;
             }
 
             // Frequency Weighting (Treble protection shelf & Sub-bass protection):
