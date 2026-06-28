@@ -44,7 +44,9 @@ const FINGERPRINT_VERSION: u32 = 2;
 // ============================================================================
 // MCRA (Minima Controlled Recursive Averaging) Constants
 // At 48kHz and 512-sample hop size, 1 frame ≈ 10.67ms.
-// A half-window of 47 frames represents a ~0.5-second observation window.
+// Plugin version — embedded in LADSPA label for runtime identification.
+// Bump when verified changes are deployed. Matches Cargo.toml major.minor.
+const VERSION: &str = "2.2.0";
 // ============================================================================
 const MCRA_HALF_WINDOW: usize = 47;
 
@@ -1956,9 +1958,9 @@ pub extern "C" fn ladspa_descriptor(index: libc::c_ulong) -> *const LADSPA_Descr
 
     DESCRIPTOR.get_or_init(|| LADSPA_Descriptor {
         unique_id: 1989,
-        label: c"svnr".as_ptr(),
+        label: c"svnr_v2.2.0".as_ptr(),
         properties: LADSPA_PROPERTY_REALTIME,
-        name: c"Surface Vinyl Noise Reduction (SVNR)".as_ptr(),
+        name: c"Surface Vinyl Noise Reduction (SVNR) v2.2.0".as_ptr(),
         maker: c"Groove DSP Team".as_ptr(),
         copyright: c"Copyright (c) 2026, GPLv3".as_ptr(),
         port_count: 12,
