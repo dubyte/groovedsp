@@ -234,5 +234,31 @@ The slider works as designed — level 50 is the calibrated baseline, not the ce
 
 ## Next loop baseline to record
 
-→ **DONE.** Recorded above in “Session 2026-06-27”. This stub is removed; refer to
+→ **DONE.** Recorded above in "Session 2026-06-27". This stub is removed; refer to
 that table for all v2.1.1 L50 anchor values and the guard targets derived from them.
+
+---
+
+## Session 2026-06-28 (continued) — H12+H13: transient + onset chain
+
+**H12 [DSP] — VERIFIED (α_dd 0.98→0.92, faster DD transient tracking).**
+DD tracker at 0.98 needed ~50 frames (133ms) to reach 63% of new onset level.
+At 0.92: ~12 frames (32ms) — 4× faster. **vs H5 wide baseline:** B_tilt
+−1.56→**−1.11 PASS** (+0.45), O_sup 14.8→**13.8%** (−1pp). A_pres min
+0.774→0.777 (flat — onset smear NOT from α_dd). R_click 3.3→3.3% (flat).
+Kept.
+
+**H13 [DSP] — VERIFIED (kill MMSE on transient frames, 0.4→0.0).**
+Ablation (H14) confirmed TKEO is NOT the remaining A_pres bottleneck —
+TKEO onset gate was identical to H13. The 16% residual loss (0.838→0.90)
+is from OLA windowing — hard ceiling for block-based FFT architecture.
+**vs H12:** A_pres min 0.777→**0.838** (+0.061), B_tilt −1.11→**−0.85**
+(+0.26). O_sup 13.8→13.3%. All guards pass except A_pres min.
+Kept.
+
+**H14 [DSP] — MERGED INTO H13 (TKEO onset gate redundant).**
+Added time-domain block-RMS onset detection to skip TKEO on musical attacks.
+Result bit-identical to H13 — the A_pres residual is from OLA, not TKEO.
+Reverted TKEO gate, kept MMSE transient kill.
+
+**Current stack: H2+H3+H4+H5+H12+H13** (6 verified changes).
