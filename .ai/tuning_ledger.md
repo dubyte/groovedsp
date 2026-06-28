@@ -18,7 +18,7 @@ interrupted session can resume from it alone.
 
 **Where we are:** harness built & verified on the Pi (cortex-a76). v2.1.1 synthetic
 baseline (L50) recorded. **H1 FALSIFIED** (floor clamp is a no-op on realistic
-signals — see H1 row below); reverted. **H2 VERIFIED, H3 VERIFIED, H4 VERIFIED** (3 changes, stack below). **Now P3 — real-vinyl validation on bad disc** (raw capture done, building v2.1.1 baseline for A/B). Branch:
+signals — see H1 row below); reverted. **H2 VERIFIED, H3 VERIFIED, H4 VERIFIED, H5 VERIFIED** (4 changes, stack below — musicality improved, click-removal flat). **Session done.** Next session: complementary transient-click path (rung iv — TKEO alone cannot catch all clicks without music damage; MMSE is structurally limited against impulses). Branch:
 `feature/svg-harness-baseline`.
 
 **Branch / commit hygiene:** all harness + ledger state is committed on
