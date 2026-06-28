@@ -880,7 +880,7 @@ static PORT_RANGE_HINTS: [LADSPA_PortRangeHint; 12] = [
     },
 ];
 
-extern "C" fn instantiate_svnr(
+pub extern "C" fn instantiate_svnr(
     _descriptor: *const LADSPA_Descriptor,
     sample_rate: libc::c_ulong,
 ) -> LADSPA_Handle {
@@ -1090,7 +1090,7 @@ extern "C" fn instantiate_svnr(
     Box::into_raw(plugin) as LADSPA_Handle
 }
 
-extern "C" fn connect_port_svnr(
+pub extern "C" fn connect_port_svnr(
     instance: LADSPA_Handle,
     port: libc::c_ulong,
     data_location: *mut LADSPA_Data,
@@ -1410,7 +1410,7 @@ fn process_stereo(
 // ============================================================================
 // LADSPA Process Cycle Entry Point
 // ============================================================================
-extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
+pub extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
     let plugin = unsafe { &mut *(instance as *mut SvnrPlugin) };
 
     // Safety: LADSPA spec requires all ports connected before run().
@@ -1876,7 +1876,7 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
     }
 }
 
-extern "C" fn cleanup_svnr(instance: LADSPA_Handle) {
+pub extern "C" fn cleanup_svnr(instance: LADSPA_Handle) {
     if instance.is_null() {
         return;
     }
