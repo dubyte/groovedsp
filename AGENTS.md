@@ -6,7 +6,7 @@ Real-time vinyl restoration appliance for Raspberry Pi 5. Multi-language repo: *
 
 | Directory | Language | Purpose |
 |:---|:---|:---|
-| `plugins/svnr/` | Rust (edition 2024) | LADSPA DSP plugin — Ephraim-Malah MMSE noise reduction, IMCRA, TKEO |
+| `plugins/svnr/` | Rust (edition 2024) | LADSPA DSP plugin — Ephraim-Malah MMSE noise reduction, IMCRA, WLP |
 | `backend/` | Python 3.11+ | Flask web dashboard, JACK/Carla orchestration, OSC control, capture/analysis tools |
 | `systemd/` | — | Service unit files + real-time scheduling drop-in |
 | `scripts/` | Bash | Carla cross-compilation for .deb bundling |
@@ -126,7 +126,7 @@ Python code must use `os.path.expanduser("~/.config/groovedsp")`, not repo-local
 - Real-time safe: DSP audio loop uses lock-free atomic variables (`std::sync::atomic`) with `Ordering::Release`/`Ordering::Acquire` for status reporting
 - NEON autovectorization: compiled with `RUSTFLAGS="-C target-cpu=cortex-a76"` in deploy.sh and package_deb.sh
 - When modifying DSP routines, add concise comments explaining the physical/mathematical principle
-- Key tuning constants: TKEO threshold curve `12.0*(1.0-0.5*click_sense)`, `5.0*(1.0-0.5*crackle_sense)`; α_dd=0.92; MCRA freeze α_d=1.0; crest factor guard mixing at `0.4` for blocks with crest>7; transient MMSE kill (strength ×0.0) on spectral-flux-detected onsets. See `docs/mathematics.md` §7 for full verified stack (H2+H3+H4+H5+H12+H13).
+- Key tuning constants: WLP threshold curve `12.0*(1.0-0.5*click_sense)`, `5.0*(1.0-0.5*crackle_sense)`; α_dd=0.92; MCRA freeze α_d=1.0; crest factor guard mixing at `0.4` for blocks with crest>7; transient MMSE kill (strength ×0.0) on spectral-flux-detected onsets. See `docs/mathematics.md` §7 for full verified stack (H2+H3+H4+H5+H12+H13).
 
 ## Validation & Tuning Workflows
 
