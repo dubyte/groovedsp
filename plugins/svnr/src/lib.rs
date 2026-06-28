@@ -606,7 +606,7 @@ fn apply_wlp_repair(
     // Pass 1.6: Symmetry heuristic — reject musical transients.
     // Mechanical clicks are symmetric impulses (attack ≈ decay); musical
     // transients have fast attack + slow exponential decay (asymmetric).
-    // SugarCube SC-1 uses this to avoid dulling percussion.
+    // Inspired by envelope-symmetry transient rejection (cf. SugarCube SC-1).
     apply_symmetry_reject(block, repaired);
 
     // Pass 2: Gap-spanning Cubic Hermite Interpolation
