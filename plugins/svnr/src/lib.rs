@@ -1958,7 +1958,7 @@ pub extern "C" fn ladspa_descriptor(index: libc::c_ulong) -> *const LADSPA_Descr
 
     DESCRIPTOR.get_or_init(|| LADSPA_Descriptor {
         unique_id: 1989,
-        label: c"svnr_v2.2.0".as_ptr(),
+        label: c"svnr".as_ptr(),
         properties: LADSPA_PROPERTY_REALTIME,
         name: c"Surface Vinyl Noise Reduction (SVNR) v2.2.0".as_ptr(),
         maker: c"Groove DSP Team".as_ptr(),
