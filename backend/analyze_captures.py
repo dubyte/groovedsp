@@ -136,9 +136,7 @@ def analyze(raw_path, proc_path, label="session", outdir=None, voice=False):
     report["metrics"]["overall"] = {
         "raw_rms": round(raw_rms_total, 6),
         "processed_rms": round(proc_rms_total, 6),
-        "reduction_db": round(20 * math.log10(proc_rms_total / raw_rms_total), 2)
-        if raw_rms_total > 0
-        else 0.0,
+        "reduction_db": round(20 * math.log10(proc_rms_total / raw_rms_total), 2) if raw_rms_total > 0 else 0.0,
         "raw_peak": round(float(np.max(np.abs(raw_mono))), 6),
         "processed_peak": round(float(np.max(np.abs(proc_mono))), 6),
     }
@@ -181,23 +179,15 @@ def analyze(raw_path, proc_path, label="session", outdir=None, voice=False):
     # --- Noise floor ---
     win_rms = rms_windowed(raw_mono, 0.1, sr)
     quiet_thresh = np.percentile(win_rms, 10)
-    quiet_mask = rms_windowed(raw_mono, 0.1, sr) <= quiet_thresh
+    rms_windowed(raw_mono, 0.1, sr) <= quiet_thresh
     # ponytail: approximate noise floor with quietest segments
     quiet_idxs = np.argsort(win_rms)[: max(1, int(len(win_rms) * 0.1))]
     if len(quiet_idxs) > 0:
         raw_quiet = np.concatenate(
-            [
-                raw_mono[i * int(0.1 * sr) : (i + 1) * int(0.1 * sr)]
-                for i in quiet_idxs
-                if i * int(0.1 * sr) < n
-            ]
+            [raw_mono[i * int(0.1 * sr) : (i + 1) * int(0.1 * sr)] for i in quiet_idxs if i * int(0.1 * sr) < n]
         )
         proc_quiet = np.concatenate(
-            [
-                proc_mono[i * int(0.1 * sr) : (i + 1) * int(0.1 * sr)]
-                for i in quiet_idxs
-                if i * int(0.1 * sr) < n
-            ]
+            [proc_mono[i * int(0.1 * sr) : (i + 1) * int(0.1 * sr)] for i in quiet_idxs if i * int(0.1 * sr) < n]
         )
         raw_quiet_rms = float(np.sqrt(np.mean(raw_quiet**2)))
         proc_quiet_rms = float(np.sqrt(np.mean(proc_quiet**2)))
@@ -206,9 +196,7 @@ def analyze(raw_path, proc_path, label="session", outdir=None, voice=False):
     report["metrics"]["noise_floor"] = {
         "raw_rms_quiet": round(raw_quiet_rms, 6),
         "processed_rms_quiet": round(proc_quiet_rms, 6),
-        "reduction_db": round(20 * math.log10(proc_quiet_rms / raw_quiet_rms), 2)
-        if raw_quiet_rms > 0
-        else 0.0,
+        "reduction_db": round(20 * math.log10(proc_quiet_rms / raw_quiet_rms), 2) if raw_quiet_rms > 0 else 0.0,
     }
 
     # --- Frequency band analysis ---
@@ -228,9 +216,7 @@ def analyze(raw_path, proc_path, label="session", outdir=None, voice=False):
             "reduction_db": round(reduction, 2),
         }
 
-    over_suppressed_bands = [
-        b for b, v in bands.items() if v["reduction_db"] < -3
-    ]
+    over_suppressed_bands = [b for b, v in bands.items() if v["reduction_db"] < -3]
     report["metrics"]["octave_bands"] = bands
     report["metrics"]["over_suppressed_bands"] = over_suppressed_bands
 
@@ -263,7 +249,7 @@ def analyze(raw_path, proc_path, label="session", outdir=None, voice=False):
 
     # --- Voice check ---
     if voice:
-        voice_mask = (freqs >= 300) & (freqs <= 8000)
+        (freqs >= 300) & (freqs <= 8000)
         raw_voice = band_rms(raw_fft, freqs, 300, 8000)
         proc_voice = band_rms(proc_fft, freqs, 300, 8000)
         voice_reduction = 20 * math.log10(proc_voice / raw_voice) if raw_voice > 0 else 0
@@ -271,9 +257,7 @@ def analyze(raw_path, proc_path, label="session", outdir=None, voice=False):
             "raw_rms_300_8000": round(raw_voice, 6),
             "processed_rms_300_8000": round(proc_voice, 6),
             "reduction_db": round(voice_reduction, 2),
-            "warning": "Attenuation >1 dB in voice range — possible formant damage"
-            if voice_reduction < -1
-            else "OK",
+            "warning": "Attenuation >1 dB in voice range — possible formant damage" if voice_reduction < -1 else "OK",
         }
 
     # --- Spectrograms (PNG) ---
@@ -338,7 +322,9 @@ def analyze(raw_path, proc_path, label="session", outdir=None, voice=False):
     )
     print(f"Damaged (>3dB): {m['transients']['damaged_gt_3db']} ({m['transients']['damaged_pct']}%)")
     print(f"Onset density: {m['onset_density']['raw_per_sec']}/s → {m['onset_density']['processed_per_sec']}/s")
-    print(f"Crest factor: {m['crest_factor']['raw']} → {m['crest_factor']['processed']} (drop: {m['crest_factor']['drop']})")
+    print(
+        f"Crest factor: {m['crest_factor']['raw']} → {m['crest_factor']['processed']} (drop: {m['crest_factor']['drop']})"
+    )
     print(f"Spectral centroid: {m['spectral_centroid']['raw_hz']} Hz → {m['spectral_centroid']['processed_hz']} Hz")
     if m.get("over_suppressed_bands"):
         print(f"Over-suppressed bands: {', '.join(m['over_suppressed_bands'])}")

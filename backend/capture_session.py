@@ -131,8 +131,9 @@ def capture_session(duration=30, label="session", outdir="/tmp/groovedsp_capture
 
     raw_rms = sum(x * x for x in raw_stereo) / len(raw_stereo) ** 0.5 if raw_stereo else 0
     proc_rms = sum(x * x for x in proc_stereo) / len(proc_stereo) ** 0.5 if proc_stereo else 0
-    reduction = 20 * (raw_rms / proc_rms) ** 0.5 if raw_rms > 0 and proc_rms > 0 else 0
+    20 * (raw_rms / proc_rms) ** 0.5 if raw_rms > 0 and proc_rms > 0 else 0
     import math  # ponytail: inline import; unused elsewhere in this module
+
     reduction_db = 20 * math.log10(proc_rms / raw_rms) if raw_rms > 0 else 0
 
     meta = {

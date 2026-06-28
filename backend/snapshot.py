@@ -140,6 +140,7 @@ def take_snapshot(duration: float = 5.0, sample_rate: int = 48000) -> dict:
 def _find(ports, pattern, is_output=True):
     """Find first JACK port matching a regex pattern."""
     import re
+
     for p in ports:
         if p.is_output == is_output and re.search(pattern, p.name, re.IGNORECASE):
             return p.name
