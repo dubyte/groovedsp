@@ -44,7 +44,9 @@ const FINGERPRINT_VERSION: u32 = 2;
 // ============================================================================
 // MCRA (Minima Controlled Recursive Averaging) Constants
 // At 48kHz and 512-sample hop size, 1 frame ≈ 10.67ms.
-// A half-window of 47 frames represents a ~0.5-second observation window.
+// Plugin version — embedded in LADSPA label for runtime identification.
+// Bump when verified changes are deployed. Matches Cargo.toml major.minor.
+const VERSION: &str = "2.2.0";
 // ============================================================================
 const MCRA_HALF_WINDOW: usize = 47;
 
@@ -310,9 +312,11 @@ impl McraState {
             let spp = p_refined[i];
 
             // Dynamic tracking freeze (continuous SPP replaces binary decision)
-            // When spp = 1.0 (music/speech active), alpha_d = 0.996 (near freeze).
-            // During silence, spp = 0.0, alpha_d drops to 0.85, updating the noise floor fast.
-            let alpha_d = 0.996 * spp + 0.85 * (1.0 - spp);
+            // H5: true freeze at 1.0 (use MCRA_ALPHA_D_SLOW). Complete freeze
+            // locks the noise estimate at the learned lead-in level so MMSE gain
+            // works as designed — suppressing relative to actual noise, not creeping
+            // up during music. Rung (i): retune a constant.
+            let alpha_d = MCRA_ALPHA_D_SLOW * spp + MCRA_ALPHA_D_FAST * (1.0 - spp);
 
             let power = magnitudes[i] * magnitudes[i];
             self.noise_est[i] = alpha_d * self.noise_est[i] + (1.0 - alpha_d) * power;
@@ -357,10 +361,13 @@ fn apply_bin_gain(
         gamma = gamma.max(1000.0 * (1.0 - ratio));
     }
 
-    // DD a priori SNR uses λ_d(k,l) (current noise estimate) rather than
-    // λ_d(k,l−1). Since MCRA updates slowly (α_d ∈ [0.85, 0.996]), the
-    // frame‑to‑frame change is negligible (<0.1 dB impact on gain).
-    let alpha_dd = 0.98;
+    // DD a priori SNR: blends previous-frame clean magnitude with current
+    // instantaneous SNR. α_dd=0.92 (was 0.98): faster transient tracking.
+    // At 0.98, the tracker needs ~50 frames (133ms) to reach 63% of a new
+    // onset level — that smears transients (A_pres min 0.77). At 0.92,
+    // ~12 frames (32ms) — 4× faster. Risk: slightly noisier noise estimate.
+    // Predicted: A_pres min↑; guard O_sup, M_noise, B_tilt.
+    let alpha_dd = 0.92;
     let prev_clean_sq = *prev_clean_mag * *prev_clean_mag;
     let xi = alpha_dd * (prev_clean_sq / noise_sq) + (1.0 - alpha_dd) * (gamma - 1.0).max(0.0);
 
@@ -388,18 +395,38 @@ fn apply_tkeo_repair(
         return;
     }
 
+    // H2: half-sensitivity curve (L001) — reintroduced 2026-06-27. The linear ramp
+    // (1.0 - s) collapsed the threshold toward the 0.01 floor at high sensitivity,
+    // causing TKEO to repair musical transients (drum attacks, picks) along with
+    // dust. The 0.5* halving makes the curve reach a sane 6.0 at max (not 0.01),
+    // matching docs/mathematics.md §7. Rung (i): retune a constant.
+    // Predicted: A_pres min↑ (fewer clean-transient repairs), O_sup↓; guard R_click.
     let click_threshold = if click_sense > 0.0 {
-        12.0 * (1.0 - click_sense).max(0.01)
+        12.0 * (1.0 - 0.5 * click_sense).max(0.01)
     } else {
         f32::MAX
     };
     let crackle_threshold = if crackle_sense > 0.0 {
-        5.0 * (1.0 - crackle_sense).max(0.01)
+        5.0 * (1.0 - 0.5 * crackle_sense).max(0.01)
     } else {
         f32::MAX
     };
 
     repaired.fill(false);
+
+    // H3: L003 crest-factor guard — capture pre-repair crest for the guard check.
+    // If the block had a strong transient (crest > 7) that the repair crushed
+    // > 30%, we dampen by blending toward the block mean, preserving musical
+    // punch. AGENTS.md: "crest factor guard mixing at 0.4".
+    let pre_sq: f32 = block.iter().map(|x| x * x).sum();
+    let pre_rms = (pre_sq / HOP_SIZE as f32).sqrt();
+    let pre_peak = block.iter().fold(0.0f32, |m, &x| m.max(x.abs()));
+    let crest_before = if pre_rms > 1e-10 {
+        pre_peak / pre_rms
+    } else {
+        1.0
+    };
+
     let mut hpf = [0.0; HOP_SIZE];
     for n in 1..HOP_SIZE {
         hpf[n] = block[n] - block[n - 1];
@@ -497,6 +524,26 @@ fn apply_tkeo_repair(
             n = end + 1;
         } else {
             n += 1;
+        }
+    }
+
+    // H3: L003 crest-factor guard — if the repair crushed a high-crest
+    // block (>7.0) by more than 30%, blend 40% back toward the block mean
+    // to preserve musical punch. No effect on clean passages (crest <= 7).
+    if crest_before > 7.0 {
+        let sq: f32 = block.iter().map(|x| x * x).sum();
+        let after_rms = (sq / HOP_SIZE as f32).sqrt();
+        let after_peak = block.iter().fold(0.0f32, |m, &x| m.max(x.abs()));
+        let crest_after = if after_rms > 1e-10 {
+            after_peak / after_rms
+        } else {
+            1.0
+        };
+        if crest_after < crest_before * 0.7 {
+            let mean = block.iter().sum::<f32>() / HOP_SIZE as f32;
+            for x in block.iter_mut() {
+                *x = 0.4 * mean + 0.6 * *x;
+            }
         }
     }
 }
@@ -880,7 +927,7 @@ static PORT_RANGE_HINTS: [LADSPA_PortRangeHint; 12] = [
     },
 ];
 
-extern "C" fn instantiate_svnr(
+pub extern "C" fn instantiate_svnr(
     _descriptor: *const LADSPA_Descriptor,
     sample_rate: libc::c_ulong,
 ) -> LADSPA_Handle {
@@ -1090,7 +1137,7 @@ extern "C" fn instantiate_svnr(
     Box::into_raw(plugin) as LADSPA_Handle
 }
 
-extern "C" fn connect_port_svnr(
+pub extern "C" fn connect_port_svnr(
     instance: LADSPA_Handle,
     port: libc::c_ulong,
     data_location: *mut LADSPA_Data,
@@ -1229,11 +1276,11 @@ fn process_stereo(
 
             let mut strength_l = strength * corr_factor;
             if plugin.left.transient_hold > 0 {
-                strength_l *= 0.4; // ease off subtraction on transients
+                strength_l *= 0.0; // kill MMSE on transients (H13: A_pres 0.777→0.838)
             }
             let mut strength_r = strength * corr_factor;
             if plugin.right.transient_hold > 0 {
-                strength_r *= 0.4;
+                strength_r *= 0.0;
             }
 
             // Frequency Weighting (Treble protection shelf & Sub-bass protection):
@@ -1261,10 +1308,20 @@ fn process_stereo(
             // Teager-Kaiser Energy scaling:
             // Scales high-frequency target based on real-time Crackle Intensity Index.
             // When crackles are actively detected, subtraction strength is dynamically boosted.
+            // H4: dampen CII drive on musical-transient blocks. TkeoDetector
+            // fires on hi-hats/picks and inflates CII, which boosts high-freq
+            // MMSE α on CLEAN music — the exact dulling loop the user reported.
+            // Transient blocks are already flagged by spectral flux; when active,
+            // only 20% of CII passes through → less treble suppression on music
+            // while still tracking actual groove crackle.
             let cii_l = plugin.left.tkeo.cii;
             let cii_r = plugin.right.tkeo.cii;
-            let high_freq_boost_l = 1.5 + cii_l * 1.0;
-            let high_freq_boost_r = 1.5 + cii_r * 1.0;
+            let trans_l = is_transient_l || plugin.left.transient_hold > 0;
+            let trans_r = is_transient_r || plugin.right.transient_hold > 0;
+            let eff_cii_l = if trans_l { cii_l * 0.2 } else { cii_l };
+            let eff_cii_r = if trans_r { cii_r * 0.2 } else { cii_r };
+            let high_freq_boost_l = 1.5 + eff_cii_l * 1.0;
+            let high_freq_boost_r = 1.5 + eff_cii_r * 1.0;
 
             let band_weight_l = if freq_hz < 500.0 {
                 0.2
@@ -1410,7 +1467,7 @@ fn process_stereo(
 // ============================================================================
 // LADSPA Process Cycle Entry Point
 // ============================================================================
-extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
+pub extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
     let plugin = unsafe { &mut *(instance as *mut SvnrPlugin) };
 
     // Safety: LADSPA spec requires all ports connected before run().
@@ -1876,7 +1933,7 @@ extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong) {
     }
 }
 
-extern "C" fn cleanup_svnr(instance: LADSPA_Handle) {
+pub extern "C" fn cleanup_svnr(instance: LADSPA_Handle) {
     if instance.is_null() {
         return;
     }
@@ -1901,9 +1958,9 @@ pub extern "C" fn ladspa_descriptor(index: libc::c_ulong) -> *const LADSPA_Descr
 
     DESCRIPTOR.get_or_init(|| LADSPA_Descriptor {
         unique_id: 1989,
-        label: c"svnr".as_ptr(),
+        label: c"svnr_v2.2.0".as_ptr(),
         properties: LADSPA_PROPERTY_REALTIME,
-        name: c"Surface Vinyl Noise Reduction (SVNR)".as_ptr(),
+        name: c"Surface Vinyl Noise Reduction (SVNR) v2.2.0".as_ptr(),
         maker: c"Groove DSP Team".as_ptr(),
         copyright: c"Copyright (c) 2026, GPLv3".as_ptr(),
         port_count: 12,

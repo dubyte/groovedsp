@@ -120,13 +120,60 @@ Python code must use `os.path.expanduser("~/.config/groovedsp")`, not repo-local
 
 ## Rust Plugin Notes
 
-- `plugins/svnr/Cargo.toml`: `crate-type = ["cdylib"]`, depends on `rustfft`, `libc`, `directories`
+- `plugins/svnr/Cargo.toml`: `crate-type = ["cdylib", "rlib"]`, depends on `rustfft`, `libc`, `directories`, `rtrb`
 - Large precalculated LUT (`M_V_LUT`) for confluent hypergeometric function; do not regenerate casually
 - `#![allow(...)]` block at top of `lib.rs` suppresses many clippy lints intentionally for DSP math clarity
 - Real-time safe: DSP audio loop uses lock-free atomic variables (`std::sync::atomic`) with `Ordering::Release`/`Ordering::Acquire` for status reporting
 - NEON autovectorization: compiled with `RUSTFLAGS="-C target-cpu=cortex-a76"` in deploy.sh and package_deb.sh
 - When modifying DSP routines, add concise comments explaining the physical/mathematical principle
-- Key tuning constants: TKEO threshold curve `12.0 * (1.0 - click_sense * 0.5)`, gain floor `0.00001`, crest factor guard mixing at `0.4` for blocks with crest >7.0
+- Key tuning constants: TKEO threshold curve `12.0*(1.0-0.5*click_sense)`, `5.0*(1.0-0.5*crackle_sense)`; α_dd=0.92; MCRA freeze α_d=1.0; crest factor guard mixing at `0.4` for blocks with crest>7; transient MMSE kill (strength ×0.0) on spectral-flux-detected onsets. See `docs/mathematics.md` §7 for full verified stack (H2+H3+H4+H5+H12+H13).
+
+## Validation & Tuning Workflows
+
+Three standard procedures for verifying changes before deploying live.
+
+### 1. Check deployed version
+
+```bash
+# On the Pi — which binary is running?
+strings /usr/lib/ladspa/svnr.so | grep svnr_v
+# Returns e.g. "svnr_v2.2.0" — must match the committed VERSION in lib.rs
+```
+
+### 2. Synthetic harness A/B (offline, reproducible)
+
+```bash
+# On the Pi, after editing lib.rs and rsyncing:
+ssh dubyte@groovedsp.local
+source ~/.cargo/env
+cd ~/groovedsp/plugins/svnr
+RUSTFLAGS="-C target-cpu=cortex-a76" cargo build --release --example reprocess
+./target/release/examples/reprocess --in /tmp/gt/synth_input_clean.wav \
+  --out /tmp/gt/synth_HX.wav --level 50 --learn 1
+cd ~/groovedsp && PYTHONPATH=backend /opt/groovedsp/venv/bin/python3 backend/gt_score.py \
+  --ref ~/.config/groovedsp/captures/ref_nearnew.wav \
+  --synth-in /tmp/gt/synth_input_clean.wav --synth-out /tmp/gt/synth_HX.wav \
+  --gt /tmp/gt/ground_truth_clean.json --label HX_l50
+# Compare HX_l50_scorecard.json against clean_H5final_l50_scorecard.json.
+# Target metric must improve AND all guards (O_sup, A_pres min, B_tilt, L_loud) must hold.
+```
+
+### 3. Real-vinyl validation (same-passage offline A/B)
+
+```bash
+# On the Pi, with vinyl playing:
+# Step A: capture pass-through (raw ADC)
+/opt/groovedsp/venv/bin/python3 ~/groovedsp/backend/capture_ref.py \
+  --out /tmp/gt/real_passthru.wav --duration 20
+
+# Step B: reprocess offline with current lib.rs code
+cd ~/groovedsp/plugins/svnr
+./target/release/examples/reprocess --in /tmp/gt/real_passthru.wav \
+  --out /tmp/gt/real_processed.wav --level 50 --learn 1
+
+# Step C: compare RMS, crackle band (2-8kHz), hiss band (8-16kHz), click density
+# (use analyze_captures or an inline numpy/scipy script)
+```
 
 ## Packaging
 
