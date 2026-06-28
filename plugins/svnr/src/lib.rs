@@ -310,13 +310,10 @@ impl McraState {
             let spp = p_refined[i];
 
             // Dynamic tracking freeze (continuous SPP replaces binary decision)
-            // H5: use the declared MCRA_ALPHA_D_SLOW=1.0 (true freeze) instead of
-            // the previous inline 0.996 (near-freeze, leaked ~0.4%/frame). A complete
-            // freeze locks the noise estimate at its properly-learned level through the
-            // whole playback, so the MMSE gain actually suppresses relative to noise.
-            // The old 0.996 let the estimate creep up, converging gamma→1 and killing
-            // all suppression — the root cause of the zero-noise-reduction flatline.
-            // Rung (i): retune a constant.
+            // H5: true freeze at 1.0 (use MCRA_ALPHA_D_SLOW). Complete freeze
+            // locks the noise estimate at the learned lead-in level so MMSE gain
+            // works as designed — suppressing relative to actual noise, not creeping
+            // up during music. Rung (i): retune a constant.
             let alpha_d = MCRA_ALPHA_D_SLOW * spp + MCRA_ALPHA_D_FAST * (1.0 - spp);
 
             let power = magnitudes[i] * magnitudes[i];
@@ -1245,10 +1242,6 @@ fn process_stereo(
         plugin.right.mcra.update(&plugin.right.mag);
 
         // 5. Apply Gain Adjustments
-        // H7: compute click-frame flags once per frame (RT-safe — an O(n)
-        // scan is done once per 128-sample block, not per bin).
-        let left_had_repair = plugin.left.repaired.iter().any(|&r| r);
-        let right_had_repair = plugin.right.repaired.iter().any(|&r| r);
         for i in 0..BINS {
             let l_real = plugin.left.fft_in[i].re;
             let l_imag = plugin.left.fft_in[i].im;
@@ -1385,20 +1378,6 @@ fn process_stereo(
                     alpha_r,
                     floor_val,
                 );
-
-                // H7: click-frame MMSE suppression. TKEO repaired clicks in the
-                // time domain but the FFT→MMSE→OLA chain re-introduces residual
-                // energy. For frames where TKEO detected repairs, attenuate the
-                // complex output by 0.4 so the frequency-domain path suppresses
-                // the residual click energy. Rung (iii): fix one routine.
-                if left_had_repair {
-                    out_l_re *= 0.7;
-                    out_l_im *= 0.7;
-                }
-                if right_had_repair {
-                    out_r_re *= 0.7;
-                    out_r_im *= 0.7;
-                }
             }
 
             plugin.left.fft_in[i] = Complex32::new(out_l_re, out_l_im);
