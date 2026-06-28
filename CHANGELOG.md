@@ -7,6 +7,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [2.2.0] - 2026-06-28
+
+### Added
+
+- **Synthetic defect harness** — offline `reprocess` example + `synth_defects.py` defect
+  generator + `gt_score.py` 8-metric scorecard. Enables deterministic, reproducible A/B
+  testing of DSP changes without live vinyl.
+- **Validation & tuning workflows** — three standard procedures documented in AGENTS.md:
+  version check (`strings /usr/lib/ladspa/svnr.so | grep svnr_v`), synthetic harness A/B,
+  same-passage real-vinyl offline validation.
+- **Version embedding** — `VERSION` const in `lib.rs` embedded in LADSPA descriptor label
+  (`svnr_v2.2.0`) and name. Detectable at runtime from the binary.
+- **Worst-disc validation** — real-vinyl test on severely damaged record confirmed 69%
+  click density reduction and 40% hiss band reduction with flat RMS.
+
+### Changed
+
+- **6-parameter verified tuning stack** (H2+H3+H4+H5+H12+H13), each measured against
+  synthetic harness and real vinyl:
+  - **H2**: TKEO half-sensitivity curve — B_tilt guard restored (−1.93→−1.25 PASS)
+  - **H3**: Crest-factor guard (crest>7, 40% blend) — onset smear halved
+  - **H4**: CII dampening on musical transients (20% feed) — treble preservation improved
+  - **H5**: MCRA noise tracker hard freeze (α_d=1.0) — prevents sustained-note absorption
+  - **H12**: DD α_dd 0.98→0.92 — 4× faster transient tracking, B_tilt major win (−1.56→−1.11)
+  - **H13**: Kill MMSE on transient frames — A_pres min +8% (0.78→0.84), B_tilt −1.11→−0.85
+- **Synthetic click model** — widened from 1-3 to 4-8 sample decaying-envelope impulses
+  for more realistic vinyl click physics (still a harness limitation; real-vinyl measurement
+  is authoritative).
+- **Tuning ledger** (`.ai/tuning_ledger.md`) — persistent session state with hypothesis
+  queue, how-to-continue block, and per-metric guard targets.
+- **CI** — removed duplicate trigger on feature branches (push + PR now single run).
+- **Docs** — `mathematics.md` §2-§7 fully synced with v2.2.0 code (DD ξ formula, SPP algorithm,
+  frequency shelves, verified tuning stack). AGENTS.md added validation workflows.
+
+### Fixed
+
+- **Clippy lint** — `needless_range_loop` in `reprocess.rs` (CI: `--all-targets -D warnings`).
+
+### Killed (11 hypotheses reverted)
+
+- H1: gain floor clamp (inert), H6: dilation wider (musicality regression),
+  H7: click-frame MMSE attenuation (30% music loss),
+  H8/H9/H10: per-bin click suppression (O_sup regression, R_click flat),
+  H11: lower TKEO thresholds (B_tilt regression),
+  H14: TKEO onset gate (redundant with H13).
+  Decision: MMSE per-bin path exhausted; architecture spike needed for further click removal.
+
 ## [2.1.1] - 2026-06-27
 
 ### Fixed
