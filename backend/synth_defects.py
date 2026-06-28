@@ -98,7 +98,9 @@ def main():
     defects = []
     clicks = []
 
-    # --- dust clicks: 1-3 sample impulses across amplitude buckets ---
+    # --- dust clicks: 4-8 sample impulses across amplitude buckets ---
+    # Widened from 1-3 (2026-06-28): real vinyl dust clicks are 80-170 µs,
+    # not single-sample impulses. Narrow model was invisible to MMSE chain.
     n_clicks = 60
     # keep clicks away from the very start/end of the music region
     idx_pool = rng.choice(need - 2000, size=n_clicks, replace=False) + 1000
@@ -106,7 +108,7 @@ def main():
     for j, ci in enumerate(idx_pool):
         bname, db = buckets[j % len(buckets)]
         amp = 10.0 ** (db / 20.0)
-        width = int(rng.integers(1, 4))  # 1-3 sample impulse
+        width = int(rng.integers(4, 9))  # 4-8 sample impulse (80-170 µs @ 48k)
         for k in range(width):
             synth_music[:, ci + k] += amp
         defects.append(
