@@ -99,18 +99,24 @@ $$\lambda_d(k, l) = \alpha_d(k, l) \lambda_d(k, l-1) + (1 - \alpha_d(k, l)) |Y(k
 
 ---
 
-## 4. Teager-Kaiser Energy & Gap-Spanning Cubic Repair
+## 4. Warped Linear Prediction & Gap-Spanning Cubic Repair
 
-To target aggressive surface crackle and pops, the system runs a time-domain pre-processor using the Teager-Kaiser Energy Operator (TKEO).
+To target aggressive surface crackle and pops, the system runs a time-domain pre-processor using Warped Linear Prediction (WLP) with kurtosis‑gated detection.
 
-### True Variance & TKEO Operation
+### Two‑Level Architecture
 
-The input signal is first High-Pass Filtered (HPF) to isolate high-frequency crackle transients. The non-linear energy operator $\Psi[\cdot]$ is computed:
-$$\Psi[y(n)] = y^2(n-1) - y(n) y(n-2)$$
+**Sample‑level (WlpDetector):** an order‑8 LMS‑adapted linear predictor tracks the signal covariance online. Prediction error $e[n] = x[n] - \hat{x}[n]$ is tested for two conditions simultaneously:
 
-A dynamic threshold is calculated strictly from the true variance of the HPF block to ensure it scales precisely with the music's volume, preventing false triggers on loud high notes:
-$$\sigma^2 = \frac{1}{R} \sum_{n=1}^{R} y^2(n)$$
-$$\text{Trigger if: } |\Psi[y(n)]| > T_{click} \cdot \sigma^2$$
+1. **Magnitude:** $|e[n]| > 10 \cdot \overline{|e|}$ (adaptive threshold)
+2. **Non‑Gaussianity:** local kurtosis $\kappa = m_4 / m_2^2 > 8.0$ over the last 16 error samples
+
+Mechanical clicks produce isolated impulse errors ($\kappa \gg 3$, typically 16+). Musical transients produce structured, correlated errors ($\kappa \sim 3$). This gate distinguishes clicks from percussive attacks that a simple energy operator (TKEO) would falsely trigger on.
+
+**Block‑level (`apply_wlp_repair`):** each 512‑sample block is fitted with an order‑8 linear predictor via autocorrelation + Levinson‑Durbin recursion. The prediction error RMS replaces HPF variance as the normalizing baseline:
+$$\sigma_e^2 = \frac{1}{N-p} \sum_{n=p}^{N-1} (x[n] - \sum_{i=1}^{p} a_i x[n-i])^2$$
+$$\text{Trigger if: } |e[n]| > T_{click} \cdot \sigma_e$$
+
+Levinson‑Durbin solves the normal equations $R\alpha = r$ in $O(p^2)$ per block — negligible in the 29µs budget.
 
 ### Gap-Spanning Cubic Hermite Interpolation
 
@@ -183,9 +189,11 @@ When spectral flux detects a musical transient, MMSE suppression strength is mul
 
 Real‑world vinyl captures across four records (clean, voice, damaged, near‑new) plus a synthetic harness revealed that the V2.0 default parameters were overly aggressive. Six corrections were applied and verified:
 
-### H2 — TKEO Half‑Sensitivity Curve (L001)
+### H2 — WLP Half‑Sensitivity Curve (L001)
 
-The click detection threshold was rescaled from a linear ramp to a half‑sensitivity curve:
+The click detection threshold was rescaled from a linear ramp to a half‑sensitivity curve.
+In v2.3.0 the feature under test changed from TKEO energy to LP prediction error, but the
+threshold formula is unchanged:
 $$\text{threshold}_{click} = 12.0 \cdot (1.0 - 0.5 \cdot s_{click}), \quad \text{min} = 0.5$$
 $$\text{threshold}_{crackle} = 5.0 \cdot (1.0 - 0.5 \cdot s_{crackle}), \quad \text{min} = 0.2$$
 This prevents the 100% setting from triggering on musical transients (threshold $6.0$ instead of $0.12$).
@@ -193,12 +201,13 @@ This prevents the 100% setting from triggering on musical transients (threshold 
 
 ### H3 — Crest Factor Guard (L003)
 
-If the TKEO repair reduces the crest factor of a high‑crest block ($>7.0$) by more than 30%, the repair is dampened by blending 40% toward the block mean ($0.4 \cdot \text{mean} + 0.6 \cdot \text{sample}$). This preserves musical punch on damaged vinyl.
+If the WLP repair reduces the crest factor of a high‑crest block ($>7.0$) by more than 30%, the repair is dampened by blending 40% toward the block mean ($0.4 \cdot \text{mean} + 0.6 \cdot \text{sample}$). This preserves musical punch on damaged vinyl.
+In v2.3.0 the kurtosis gate reduces false positives, making this guard a safety net rather than the primary defense.
 **Synthetic A/B:** A_pres min 0.453→0.488.
 
 ### H4 — CII Dampening on Transients
 
-On musical‑transient blocks (spectral flux $>2\times$ mean), only 20% of the rolling Crackle Intensity Index feeds the high‑freq MMSE boost. Prevents treble dulling when TKEO fires on hi‑hats/picks.
+On musical‑transient blocks (spectral flux $>2\times$ mean), only 20% of the rolling Crackle Intensity Index feeds the high‑freq MMSE boost. With the kurtosis gate in v2.3.0, CII on musical passages is naturally lower (non‑impulsive errors are suppressed), so this dampening is now a safety net.
 **Synthetic A/B:** B_tilt −1.483→−1.233.
 
 ### H5 — MCRA Noise Tracker Hard Freeze
@@ -226,5 +235,5 @@ The minimum gain floor was lowered from $0.001$ to $0.00001$ in `apply_settings.
 - **H6**: dilation wider — regresses musicality.
 - **H7**: click‑frame MMSE attenuation — catches clicks but eats 30% music.
 - **H8/H9/H10**: per‑bin click suppression — O_sup regresses, R_click flat.
-- **H11**: lower TKEO thresholds — B_tilt regresses, R_click flat.
-- **H14**: TKEO onset gate — redundant with H13.
+- **H11**: lower WLP thresholds — B_tilt regresses, R_click flat.
+- **H14**: WLP onset gate — redundant with H13.

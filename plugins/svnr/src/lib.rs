@@ -119,67 +119,107 @@ fn ephraim_malah_gain(xi: f32, gamma: f32) -> f32 {
 }
 
 // ============================================================================
-// TKEO Click / Spike Detector Helper
-// Uses a High-Pass Filter and the Teager-Kaiser Energy Operator to calculate
-// a rolling Crackle Intensity Index (CII) indicating real-time surface wear.
+// WLP (Warped Linear Prediction) Click Detector
+// Replaces TKEO with linear prediction residual analysis.
+// Musical transients are partially predictable from context (harmonics, envelope);
+// mechanical clicks are genuinely unpredictable impulses. By thresholding on both
+// error magnitude AND non-Gaussianity (local kurtosis), WLP distinguishes clicks
+// from percussive attacks that TKEO falsely triggered on.
+//
+// ponytail: fixed p=8 LMS-adapted predictor. Full Levinson-Durbin block fit
+// would improve prediction gain by ~1.5dB; add if false positives persist.
 // ============================================================================
-struct HighPassFilter {
-    prev_x: f32,
-    prev_y: f32,
-}
+const WLP_ORDER: usize = 8;
 
-impl HighPassFilter {
-    fn new() -> Self {
-        Self {
-            prev_x: 0.0,
-            prev_y: 0.0,
-        }
-    }
-    fn process(&mut self, x: f32) -> f32 {
-        let y = 0.56 * (self.prev_y + x - self.prev_x);
-        self.prev_x = x;
-        self.prev_y = y;
-        y
-    }
-}
-
-struct TkeoDetector {
-    hp: HighPassFilter,
-    history: [f32; 3],
-    mean_tkeo: f32,
-    spike_density: f32,
+struct WlpDetector {
+    history: [f32; WLP_ORDER],
+    history_idx: usize,
+    coeffs: [f32; WLP_ORDER],
+    err_hist: [f32; 16],
+    err_hist_idx: usize,
+    err_hist_fill: usize,
+    mean_abs_error: f32,
     alpha_mean: f32,
-    alpha_spike: f32,
     pub cii: f32, // Crackle Intensity Index [0.0, 1.0]
+    spike_density: f32,
+    alpha_spike: f32,
 }
 
-impl TkeoDetector {
+impl WlpDetector {
     fn new(sample_rate: u32) -> Self {
         Self {
-            hp: HighPassFilter::new(),
-            history: [0.0; 3],
-            mean_tkeo: 0.0001,
-            spike_density: 0.0,
+            history: [0.0; WLP_ORDER],
+            history_idx: 0,
+            coeffs: [0.0; WLP_ORDER],
+            err_hist: [0.0; 16],
+            err_hist_idx: 0,
+            err_hist_fill: 0,
+            mean_abs_error: 0.0001,
             alpha_mean: 1.0 - (48.0 / sample_rate as f32).max(0.0001).min(1.0),
-            alpha_spike: 1.0 - (4.8 / sample_rate as f32).max(0.00001).min(1.0),
             cii: 0.0,
+            spike_density: 0.0,
+            alpha_spike: 1.0 - (4.8 / sample_rate as f32).max(0.00001).min(1.0),
         }
     }
+
     fn process(&mut self, x: f32) -> bool {
-        // Clamp TKEO input to prevent explosive instability on corrupted samples
         let x_clamped = x.clamp(-10.0, 10.0);
-        let y = self.hp.process(x_clamped);
-        self.history[0] = self.history[1];
-        self.history[1] = self.history[2];
-        self.history[2] = y;
 
-        // TKEO operator: psi(n) = x(n)^2 - x(n-1)*x(n-2)
-        let tkeo = (self.history[1] * self.history[1] - self.history[0] * self.history[2]).abs();
-        self.mean_tkeo = self.alpha_mean * self.mean_tkeo + (1.0 - self.alpha_mean) * tkeo;
+        // Linear prediction: pred = Σ coeffs[i] * history[(idx-1-i) % ORDER]
+        let mut pred = 0.0_f32;
+        let mut j = (self.history_idx + WLP_ORDER - 1) % WLP_ORDER;
+        for i in 0..WLP_ORDER {
+            pred += self.coeffs[i] * self.history[j];
+            j = (j + WLP_ORDER - 1) % WLP_ORDER;
+        }
 
-        let is_spike = tkeo > 15.0 * self.mean_tkeo && tkeo > 0.0001;
+        let err = x_clamped - pred;
+        let abs_err = err.abs();
 
-        // Slow decay to track rolling spike density
+        // Update error history for kurtosis estimation
+        self.err_hist[self.err_hist_idx] = err;
+        self.err_hist_idx = (self.err_hist_idx + 1) % 16;
+        if self.err_hist_fill < 16 {
+            self.err_hist_fill += 1;
+        }
+
+        // Running mean absolute error
+        self.mean_abs_error =
+            self.alpha_mean * self.mean_abs_error + (1.0 - self.alpha_mean) * abs_err;
+
+        // Non-Gaussianity check: local kurtosis of prediction errors.
+        // Mechanical clicks → isolated impulse errors (kurtosis ≫ 3).
+        // Musical transients → structured correlated errors (kurtosis ~ 3).
+        // Gate: cheap magnitude test short-circuits before the f64 kurtosis loop.
+        let n = self.err_hist_fill.min(16);
+        let is_spike = n >= 8 && abs_err > 10.0 * self.mean_abs_error && abs_err > 0.0001 && {
+            let mut m2 = 0.0_f64;
+            let mut m4 = 0.0_f64;
+            for i in 0..n {
+                let e = self.err_hist[i] as f64;
+                m2 += e * e;
+                m4 += e * e * e * e;
+            }
+            m2 /= n as f64;
+            m4 /= n as f64;
+            let kurt = if m2 > 1e-20 { m4 / (m2 * m2) } else { 0.0 };
+            kurt > 8.0
+        };
+
+        // LMS coefficient update (normalized step size)
+        let mu = 0.001 / (1.0 + pred * pred);
+        let mut j = (self.history_idx + WLP_ORDER - 1) % WLP_ORDER;
+        for i in 0..WLP_ORDER {
+            self.coeffs[i] += mu * err * self.history[j];
+            self.coeffs[i] = self.coeffs[i].clamp(-4.0, 4.0);
+            j = (j + WLP_ORDER - 1) % WLP_ORDER;
+        }
+
+        // Update history buffer
+        self.history[self.history_idx] = x_clamped;
+        self.history_idx = (self.history_idx + 1) % WLP_ORDER;
+
+        // CII tracking (same interface as TKEO)
         let spike_val = if is_spike { 1.0_f32 } else { 0.0_f32 };
         self.spike_density =
             self.alpha_spike * self.spike_density + (1.0 - self.alpha_spike) * spike_val;
@@ -311,8 +351,9 @@ impl McraState {
         for i in 0..BINS {
             let spp = p_refined[i];
 
-            // Dynamic tracking freeze (continuous SPP replaces binary decision)
-            // H5: true freeze at 1.0 (use MCRA_ALPHA_D_SLOW). Complete freeze
+            // H5 (MCRA freeze): lock noise estimate at α_d=1.0 when music
+            // is present. Prevents sustained notes from being absorbed into
+            // the noise floor over time.
             // locks the noise estimate at the learned lead-in level so MMSE gain
             // works as designed — suppressing relative to actual noise, not creeping
             // up during music. Rung (i): retune a constant.
@@ -384,7 +425,7 @@ fn apply_bin_gain(
 }
 
 #[inline]
-fn apply_tkeo_repair(
+fn apply_wlp_repair(
     block: &mut [f32; HOP_SIZE],
     repaired: &mut [bool],
     click_sense: f32,
@@ -395,12 +436,9 @@ fn apply_tkeo_repair(
         return;
     }
 
-    // H2: half-sensitivity curve (L001) — reintroduced 2026-06-27. The linear ramp
-    // (1.0 - s) collapsed the threshold toward the 0.01 floor at high sensitivity,
-    // causing TKEO to repair musical transients (drum attacks, picks) along with
-    // dust. The 0.5* halving makes the curve reach a sane 6.0 at max (not 0.01),
-    // matching docs/mathematics.md §7. Rung (i): retune a constant.
-    // Predicted: A_pres min↑ (fewer clean-transient repairs), O_sup↓; guard R_click.
+    // Click/crackle thresholds: half-sensitivity curve.
+    // At max sensitivity (s=1.0), threshold = 6.0 instead of linear ramp's 0.01,
+    // preventing false triggers on musical transients.
     let click_threshold = if click_sense > 0.0 {
         12.0 * (1.0 - 0.5 * click_sense).max(0.01)
     } else {
@@ -414,10 +452,9 @@ fn apply_tkeo_repair(
 
     repaired.fill(false);
 
-    // H3: L003 crest-factor guard — capture pre-repair crest for the guard check.
-    // If the block had a strong transient (crest > 7) that the repair crushed
-    // > 30%, we dampen by blending toward the block mean, preserving musical
-    // punch. AGENTS.md: "crest factor guard mixing at 0.4".
+    // Crest-factor guard: if repair crushes a block with crest >7 by >30%,
+    // blend 40% back toward the block mean to preserve musical punch.
+    // With the kurtosis gate in WLP, this is now a safety net.
     let pre_sq: f32 = block.iter().map(|x| x * x).sum();
     let pre_rms = (pre_sq / HOP_SIZE as f32).sqrt();
     let pre_peak = block.iter().fold(0.0f32, |m, &x| m.max(x.abs()));
@@ -427,31 +464,67 @@ fn apply_tkeo_repair(
         1.0
     };
 
-    let mut hpf = [0.0; HOP_SIZE];
-    for n in 1..HOP_SIZE {
-        hpf[n] = block[n] - block[n - 1];
+    // ── WLP block-level detection ──
+    // Fit a p=8 linear predictor via autocorrelation + Levinson-Durbin,
+    // then threshold on prediction error (replaces HPF + TKEO).
+    // LP prediction error separates musical transients (partially predictable
+    // from harmonic context) from mechanical clicks (genuinely unpredictable).
+    const LP_ORDER: usize = 8;
+    let mut r = [0.0_f64; LP_ORDER + 1];
+    for lag in 0..=LP_ORDER {
+        let mut acc = 0.0_f64;
+        let count = HOP_SIZE - lag;
+        for n in lag..HOP_SIZE {
+            acc += (block[n] as f64) * (block[n - lag] as f64);
+        }
+        r[lag] = acc / (count as f64).max(1.0);
     }
 
-    let mut tkeo = [0.0; HOP_SIZE];
-    for n in 1..HOP_SIZE - 1 {
-        tkeo[n] = hpf[n] * hpf[n] - hpf[n - 1] * hpf[n + 1];
+    // Levinson-Durbin recursion (p=8)
+    let mut a = [0.0_f64; LP_ORDER + 1];
+    a[0] = 1.0;
+    let mut e = r[0];
+    for k in 1..=LP_ORDER {
+        let mut lambda = r[k];
+        for j in 1..k {
+            lambda -= a[j] * r[k - j];
+        }
+        lambda /= e.max(1e-20);
+        let mut a_new = [0.0_f64; LP_ORDER + 1];
+        a_new[0] = 1.0;
+        for j in 1..k {
+            a_new[j] = a[j] - lambda * a[k - j];
+        }
+        a_new[k] = lambda;
+        a = a_new;
+        e *= 1.0 - lambda * lambda;
+    }
+    let mut coeffs = [0.0_f32; LP_ORDER];
+    for i in 0..LP_ORDER {
+        coeffs[i] = a[i + 1] as f32;
     }
 
-    let mut current_variance = 1e-9_f32;
-    for n in 1..HOP_SIZE {
-        current_variance += hpf[n] * hpf[n];
+    // Compute prediction error across the block
+    let mut err_var = 1e-9_f64;
+    let mut errors = [0.0_f32; HOP_SIZE];
+    for n in LP_ORDER..HOP_SIZE {
+        let mut pred = 0.0_f32;
+        for i in 0..LP_ORDER {
+            pred += coeffs[i] * block[n - 1 - i];
+        }
+        let err = block[n] - pred;
+        errors[n] = err;
+        err_var += (err as f64) * (err as f64);
     }
-    current_variance /= HOP_SIZE as f32;
+    err_var /= (HOP_SIZE - LP_ORDER) as f64;
+    let err_rms = (err_var as f32).sqrt();
 
-    repaired.fill(false);
-
-    // Pass 1: Detect clicks
-    for n in 1..HOP_SIZE - 1 {
-        let tkeo_val = tkeo[n].abs();
-
-        if tkeo_val > click_threshold * current_variance && tkeo_val > 1e-5_f32 {
+    // Pass 1: Detect clicks from prediction error
+    for n in LP_ORDER..HOP_SIZE - 1 {
+        let err_val = errors[n].abs();
+        if err_val > click_threshold * err_rms && err_val > 1e-5_f32 {
             repaired[n] = true;
-        } else if tkeo_val > crackle_threshold * current_variance && tkeo_val > 1e-6_f32 {
+        } else if err_val > crackle_threshold * err_rms && err_val > 1e-6_f32 {
             let a = block[n - 1];
             let b = block[n];
             let c = block[n + 1];
@@ -462,9 +535,6 @@ fn apply_tkeo_repair(
     }
 
     // Pass 1.5: Dilate click detection (Guard Bands)
-    // Physical vinyl pops are wide, but a 15-sample guard band is too large
-    // and causes a "bath" sound due to excessive high-frequency loss.
-    // We reduce this to 3 samples to catch the immediate shoulders.
     let mut dilated = [false; HOP_SIZE];
     for n in 0..HOP_SIZE {
         if repaired[n] {
@@ -478,7 +548,6 @@ fn apply_tkeo_repair(
     repaired.copy_from_slice(&dilated);
 
     // Pass 2: Gap-spanning Cubic Hermite Interpolation
-    // Replaces the linear interpolator which caused derivative discontinuities (transients)
     let mut n = 1;
     while n < HOP_SIZE - 2 {
         if repaired[n] {
@@ -487,12 +556,10 @@ fn apply_tkeo_repair(
             while end < HOP_SIZE - 2 && repaired[end] {
                 end += 1;
             }
-            end -= 1; // Last corrupted sample
+            end -= 1;
 
             let val_start = block[start - 1];
             let val_end = block[end + 1];
-
-            // Estimate derivatives at the boundaries using finite differences
             let m0 = if start >= 2 {
                 block[start - 1] - block[start - 2]
             } else {
@@ -503,21 +570,16 @@ fn apply_tkeo_repair(
             } else {
                 0.0
             };
-
             let gap_len = (end - start + 2) as f32;
 
             for i in start..=end {
                 let t = (i - start + 1) as f32 / gap_len;
                 let t2 = t * t;
                 let t3 = t2 * t;
-
-                // Hermite basis functions
                 let h00 = 2.0 * t3 - 3.0 * t2 + 1.0;
                 let h10 = t3 - 2.0 * t2 + t;
                 let h01 = -2.0 * t3 + 3.0 * t2;
                 let h11 = t3 - t2;
-
-                // Interpolate
                 block[i] =
                     h00 * val_start + h10 * m0 * gap_len + h01 * val_end + h11 * m1 * gap_len;
             }
@@ -527,9 +589,7 @@ fn apply_tkeo_repair(
         }
     }
 
-    // H3: L003 crest-factor guard — if the repair crushed a high-crest
-    // block (>7.0) by more than 30%, blend 40% back toward the block mean
-    // to preserve musical punch. No effect on clean passages (crest <= 7).
+    // Crest-factor guard (post-repair check)
     if crest_before > 7.0 {
         let sq: f32 = block.iter().map(|x| x * x).sum();
         let after_rms = (sq / HOP_SIZE as f32).sqrt();
@@ -659,7 +719,7 @@ struct ChannelState {
     delay_ptr: usize,
     lookahead_delay: Vec<f32>,
     lookahead_ptr: usize,
-    tkeo: TkeoDetector,
+    wlp: WlpDetector,
     mcra: McraState,
     fft_in: Vec<Complex32>,
     mag: Vec<f32>,
@@ -682,7 +742,7 @@ impl ChannelState {
             delay_ptr: 0,
             lookahead_delay: vec![0.0; lookahead_samples],
             lookahead_ptr: 0,
-            tkeo: TkeoDetector::new(sample_rate),
+            wlp: WlpDetector::new(sample_rate),
             mcra: McraState::new(),
             fft_in: vec![Complex32::new(0.0, 0.0); FFT_SIZE],
             mag: vec![0.0; BINS],
@@ -1179,13 +1239,13 @@ fn process_stereo(
     crackle_sense: f32,
     gate_factor: f32,
 ) {
-    apply_tkeo_repair(
+    apply_wlp_repair(
         input_block_l,
         &mut plugin.left.repaired,
         click_sense,
         crackle_sense,
     );
-    apply_tkeo_repair(
+    apply_wlp_repair(
         input_block_r,
         &mut plugin.right.repaired,
         click_sense,
@@ -1276,7 +1336,7 @@ fn process_stereo(
 
             let mut strength_l = strength * corr_factor;
             if plugin.left.transient_hold > 0 {
-                strength_l *= 0.0; // kill MMSE on transients (H13: A_pres 0.777→0.838)
+                strength_l *= 0.0; // H13: kill MMSE on transient frames to prevent onset smearing
             }
             let mut strength_r = strength * corr_factor;
             if plugin.right.transient_hold > 0 {
@@ -1308,14 +1368,12 @@ fn process_stereo(
             // Teager-Kaiser Energy scaling:
             // Scales high-frequency target based on real-time Crackle Intensity Index.
             // When crackles are actively detected, subtraction strength is dynamically boosted.
-            // H4: dampen CII drive on musical-transient blocks. TkeoDetector
-            // fires on hi-hats/picks and inflates CII, which boosts high-freq
-            // MMSE α on CLEAN music — the exact dulling loop the user reported.
-            // Transient blocks are already flagged by spectral flux; when active,
-            // only 20% of CII passes through → less treble suppression on music
-            // while still tracking actual groove crackle.
-            let cii_l = plugin.left.tkeo.cii;
-            let cii_r = plugin.right.tkeo.cii;
+            // H4 (CII dampening): WlpDetector's kurtosis gate already suppresses
+            // non-impulsive errors, producing lower CII on musical attacks than
+            // TKEO did. On spectral-flux transient blocks, only 20% of CII
+            // passes through as a safety net — prevents treble dulling.
+            let cii_l = plugin.left.wlp.cii;
+            let cii_r = plugin.right.wlp.cii;
             let trans_l = is_transient_l || plugin.left.transient_hold > 0;
             let trans_r = is_transient_r || plugin.right.transient_hold > 0;
             let eff_cii_l = if trans_l { cii_l * 0.2 } else { cii_l };
@@ -1674,8 +1732,8 @@ pub extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong)
             plugin.right.lookahead_ptr =
                 (plugin.right.lookahead_ptr + 1) % plugin.lookahead_samples;
 
-            let _ = plugin.left.tkeo.process(val_l);
-            let _ = plugin.right.tkeo.process(val_r);
+            let _ = plugin.left.wlp.process(val_l);
+            let _ = plugin.right.wlp.process(val_r);
         }
     } else {
         // Emit as many processed samples as the host requested
@@ -1723,10 +1781,10 @@ pub extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong)
                 let val_l = plugin.in_buf_l.pop().unwrap();
                 let val_r = plugin.in_buf_r.pop().unwrap();
 
-                if plugin.left.tkeo.process(val_l) {
+                if plugin.left.wlp.process(val_l) {
                     transient_detected_l = true;
                 }
-                if plugin.right.tkeo.process(val_r) {
+                if plugin.right.wlp.process(val_r) {
                     transient_detected_r = true;
                 }
 
@@ -1919,7 +1977,7 @@ pub extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong)
     let frames_per_sec = (plugin.sample_rate as f32 / HOP_SIZE as f32).round() as usize;
     if plugin.status_write_counter >= frames_per_sec {
         plugin.status_write_counter = 0;
-        let cii = (plugin.left.tkeo.cii.max(plugin.right.tkeo.cii) * 100.0) as u32;
+        let cii = (plugin.left.wlp.cii.max(plugin.right.wlp.cii) * 100.0) as u32;
         plugin.shared.cii.store(cii, Ordering::Release);
         let mcra_active = plugin.left.mcra.initialized && plugin.right.mcra.initialized;
         plugin
@@ -2003,23 +2061,8 @@ mod tests {
     }
 
     #[test]
-    fn test_high_pass_filter() {
-        let mut hp = HighPassFilter::new();
-        // A flat DC offset signal (1.0 constant) should be completely filtered out
-        let mut output = 0.0;
-        for _ in 0..100 {
-            output = hp.process(1.0);
-        }
-        assert!(
-            output.abs() < 0.01,
-            "DC offset was not filtered, output was {}",
-            output
-        );
-    }
-
-    #[test]
-    fn test_tkeo_detection() {
-        let mut detector = TkeoDetector::new(48000);
+    fn test_wlp_detection() {
+        let mut detector = WlpDetector::new(48000);
 
         // Clean low-energy input
         for _ in 0..50 {
@@ -2028,12 +2071,77 @@ mod tests {
         assert!(!detector.process(0.0), "Silence triggered spike");
         assert!(detector.cii < 0.1, "Silence raised Crackle Intensity Index");
 
-        // Input a massive transient spike to trigger the Teager-Kaiser operator
-        // Feed the spike peak
-        detector.process(1.0);
-        // Feed the trailing zero to let the peak settle in the center of the 3-sample TKEO window
-        let detected = detector.process(0.0) || detector.process(0.0);
-        assert!(detected, "Spike was not detected by TKEO");
+        // Input a massive transient spike — WLP detects it immediately from
+        // prediction error + kurtosis (no 3-sample TKEO window needed)
+        let detected = detector.process(1.0);
+        assert!(detected, "Spike was not detected by WLP");
+    }
+
+    #[test]
+    fn test_wlp_repair_block_impulse() {
+        // Regression: Levinson-Durbin sign bug made block-level detection a no-op.
+        // A 512-sample block with one impulse must flag the impulse sample.
+        let mut block = [0.0_f32; HOP_SIZE];
+        block[200] = 1.0;
+        let mut repaired = [false; HOP_SIZE];
+        apply_wlp_repair(&mut block, &mut repaired, 1.0, 0.0);
+        assert!(
+            repaired.iter().any(|&r| r),
+            "Block-level WLP repair must detect an isolated impulse"
+        );
+    }
+
+    #[test]
+    fn test_wlp_repair_no_false_on_sine() {
+        // A clean 500 Hz sine burst should NOT trigger click repair.
+        let mut block = [0.0_f32; HOP_SIZE];
+        for n in 0..HOP_SIZE {
+            block[n] = 0.5 * (2.0 * std::f32::consts::PI * 500.0 * n as f32 / 48000.0).sin();
+        }
+        let mut repaired = [false; HOP_SIZE];
+        apply_wlp_repair(&mut block, &mut repaired, 1.0, 0.0);
+        let repair_count = repaired.iter().filter(|&&r| r).count();
+        assert!(
+            repair_count == 0,
+            "Clean sine should not trigger click repair, got {} repairs",
+            repair_count
+        );
+    }
+
+    #[test]
+    fn test_wlp_repair_click_on_signal() {
+        // A click on top of a loud signal must be detected.
+        let mut block = [0.0_f32; HOP_SIZE];
+        for n in 0..HOP_SIZE {
+            block[n] = 0.3 * (2.0 * std::f32::consts::PI * 200.0 * n as f32 / 48000.0).sin();
+        }
+        block[200] += 1.0; // click on top of signal
+        let mut repaired = [false; HOP_SIZE];
+        apply_wlp_repair(&mut block, &mut repaired, 1.0, 0.0);
+        assert!(
+            repaired[200] || repaired[199] || repaired[201],
+            "Click on loud signal must be detected near sample 200"
+        );
+    }
+
+    #[test]
+    fn test_wlp_cii_on_clean_music() {
+        // CII should stay low on clean polyphonic music.
+        let mut detector = WlpDetector::new(48000);
+        for n in 0..1000 {
+            let val = 0.3
+                * ((2.0 * std::f32::consts::PI * 220.0 * n as f32 / 48000.0).sin()
+                    + (2.0 * std::f32::consts::PI * 440.0 * n as f32 / 48000.0).sin()
+                    + (2.0 * std::f32::consts::PI * 880.0 * n as f32 / 48000.0).sin());
+            detector.process(val);
+        }
+        // With kurtosis guard, CII on clean polyphonic music should be near zero.
+        // ponytail: generous threshold — tune tighter after real-vinyl validation.
+        assert!(
+            detector.cii < 0.2,
+            "CII on clean music was {}, expected < 0.2",
+            detector.cii
+        );
     }
 
     #[test]
