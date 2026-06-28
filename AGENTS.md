@@ -120,13 +120,13 @@ Python code must use `os.path.expanduser("~/.config/groovedsp")`, not repo-local
 
 ## Rust Plugin Notes
 
-- `plugins/svnr/Cargo.toml`: `crate-type = ["cdylib"]`, depends on `rustfft`, `libc`, `directories`
+- `plugins/svnr/Cargo.toml`: `crate-type = ["cdylib", "rlib"]`, depends on `rustfft`, `libc`, `directories`, `rtrb`
 - Large precalculated LUT (`M_V_LUT`) for confluent hypergeometric function; do not regenerate casually
 - `#![allow(...)]` block at top of `lib.rs` suppresses many clippy lints intentionally for DSP math clarity
 - Real-time safe: DSP audio loop uses lock-free atomic variables (`std::sync::atomic`) with `Ordering::Release`/`Ordering::Acquire` for status reporting
 - NEON autovectorization: compiled with `RUSTFLAGS="-C target-cpu=cortex-a76"` in deploy.sh and package_deb.sh
 - When modifying DSP routines, add concise comments explaining the physical/mathematical principle
-- Key tuning constants: TKEO threshold curve `12.0 * (1.0 - click_sense * 0.5)`, gain floor `0.00001`, crest factor guard mixing at `0.4` for blocks with crest >7.0
+- Key tuning constants: TKEO threshold curve `12.0*(1.0-0.5*click_sense)`, `5.0*(1.0-0.5*crackle_sense)`; α_dd=0.92; MCRA freeze α_d=1.0; crest factor guard mixing at `0.4` for blocks with crest>7; transient MMSE kill (strength ×0.0) on spectral-flux-detected onsets. See `docs/mathematics.md` §7 for full verified stack (H2+H3+H4+H5+H12+H13).
 
 ## Packaging
 

@@ -166,7 +166,7 @@ The engine is controlled by a single **Cleaning Strength** slider (0‑100%). No
 
 | Level | Use case |
 |-------|----------|
-| **50** | Everyday listening — safe for clean/medium vinyl, preserves dynamics |
+| **50** | Everyday listening — safe for clean/medium vinyl, preserves dynamics. Verified on synthetic harness + real vinyl (bad + worst discs). 6-tuning stack deployed (H2+H3+H4+H5+H12+H13). |
 | **85** | Damaged records — handles crackle without crushing punch |
 | **100** | Extreme wear — strong noise reduction, some high‑end trade‑off |
 | **0 / pass‑through** | True bypass — zero processing |
