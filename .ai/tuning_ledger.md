@@ -18,7 +18,7 @@ interrupted session can resume from it alone.
 
 **Where we are:** harness built & verified on the Pi (cortex-a76). v2.1.1 synthetic
 baseline (L50) recorded. **H1 FALSIFIED** (floor clamp is a no-op on realistic
-signals — see H1 row below); reverted. **H2 VERIFIED** (musicality win, B_tilt guard fail→pass, see H2 row below). **Now running P2 → H3** (reintroduce the L003 crest-factor guard in `apply_tkeo_repair`: crest>7 / 30%-reduction / mix-0.4-toward-mean). Branch:
+signals — see H1 row below); reverted. **H2 VERIFIED, H3 VERIFIED, H4 VERIFIED** (3 changes, stack below). **Now P3 — real-vinyl validation on bad disc** (raw capture done, building v2.1.1 baseline for A/B). Branch:
 `feature/svg-harness-baseline`.
 
 **Branch / commit hygiene:** all harness + ledger state is committed on
@@ -154,11 +154,15 @@ These three become the top P1 hypotheses next session, measured (not assumed).
   H_gate flat. **No guard regressions.** Kept.
 - **H3 [DSP/MUS]** — reintroduce L003 crest-guard (crest>7 / 30%-reduction / mix-0.4).
   Targets the min A_pres 0.45 onset-smear directly.
-- **H4 [DSP/MUS]** — decouple CII from musical transients: TkeoDetector fires on
-  hi-hats/picks and inflates CII → boosts ≥4k suppression on CLEAN passages (dulling).
-  Either raise the `15.0`/`0.0001` constants or stop feeding transient-flagged spikes
-  into `spike_density`. Predict B_tilt 2–8k slope → 0, O_sup ↓, guard R_click in spec.
-  This answers the user's “UI shows crackle on near-new disc” observation directly.
+- **H4 [DSP/MUS]** — **VERIFIED 2026-06-27 (musicality win — B_tilt improved further).**
+  Dampened CII→high_freq_boost coupling on musical-transient blocks (spectral flux
+  already marks these). On transient blocks, only 20% of rolling CII feeds the
+  high-freq α boost → high-freq MMSE suppression no longer inflates during music.
+  **A/B @ L50 (vs H2+H3 stack):** B_tilt −1.483→**−1.233** (+0.25, guard still PASS),
+  O_sup 13.5→13.3% (marginal), A_pres min 0.488→0.491 (flat). No guard regressions.
+  The A_pres min failure (0.491 << 0.90) persists — transient-smear has multiple
+  causes beyond the CII loop (likely the MMSE α_dd=0.98 slow-decay or the gain
+  floor/alpha across ALL bins, not just high-freq).
 
 ---
 

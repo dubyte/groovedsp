@@ -1293,10 +1293,20 @@ fn process_stereo(
             // Teager-Kaiser Energy scaling:
             // Scales high-frequency target based on real-time Crackle Intensity Index.
             // When crackles are actively detected, subtraction strength is dynamically boosted.
+            // H4: dampen CII drive on musical-transient blocks. TkeoDetector
+            // fires on hi-hats/picks and inflates CII, which boosts high-freq
+            // MMSE α on CLEAN music — the exact dulling loop the user reported.
+            // Transient blocks are already flagged by spectral flux; when active,
+            // only 20% of CII passes through → less treble suppression on music
+            // while still tracking actual groove crackle.
             let cii_l = plugin.left.tkeo.cii;
             let cii_r = plugin.right.tkeo.cii;
-            let high_freq_boost_l = 1.5 + cii_l * 1.0;
-            let high_freq_boost_r = 1.5 + cii_r * 1.0;
+            let trans_l = is_transient_l || plugin.left.transient_hold > 0;
+            let trans_r = is_transient_r || plugin.right.transient_hold > 0;
+            let eff_cii_l = if trans_l { cii_l * 0.2 } else { cii_l };
+            let eff_cii_r = if trans_r { cii_r * 0.2 } else { cii_r };
+            let high_freq_boost_l = 1.5 + eff_cii_l * 1.0;
+            let high_freq_boost_r = 1.5 + eff_cii_r * 1.0;
 
             let band_weight_l = if freq_hz < 500.0 {
                 0.2
