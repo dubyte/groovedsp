@@ -98,8 +98,8 @@ fn main() {
     ctl[9] = crackle;
     ctl[10] = gain;
     ctl[11] = adapt;
-    for p in 4..NPORTS {
-        svnr::connect_port_svnr(h, p as c_ulong, &mut ctl[p] as *mut f32);
+    for (p, val) in ctl.iter_mut().enumerate().skip(4) {
+        svnr::connect_port_svnr(h, p as c_ulong, val as *mut f32);
     }
 
     let n = xl.len();
