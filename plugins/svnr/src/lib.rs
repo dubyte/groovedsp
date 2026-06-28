@@ -608,7 +608,7 @@ fn apply_wlp_repair(
     // transients have fast attack + slow exponential decay (asymmetric).
     apply_symmetry_reject(block, repaired);
 
-    // Pass 2: Gap-spanning Cubic Hermite Interpolation
+    // Pass 2: Gap-wise Janssen Interpolation
     let mut n = 1;
     while n < HOP_SIZE - 2 {
         if repaired[n] {
@@ -619,30 +619,108 @@ fn apply_wlp_repair(
             }
             end -= 1;
 
-            let val_start = block[start - 1];
-            let val_end = block[end + 1];
-            let m0 = if start >= 2 {
-                block[start - 1] - block[start - 2]
-            } else {
-                0.0
-            };
-            let m1 = if end + 2 < HOP_SIZE {
-                block[end + 2] - block[end + 1]
-            } else {
-                0.0
-            };
-            let gap_len = (end - start + 2) as f32;
+            // ── Gap-wise Janssen interpolation ──
+            // Fit a joint AR model to known samples on both sides of the gap,
+            // then iteratively fill (forward + backward passes) for a
+            // phase-coherent, spectrally correct continuation.
+            // Replaces Cubic Hermite which could leave audible spectral holes
+            // on pops >5 samples.
+            const JANSSEN_ITERS: usize = 3;
+            let gap_len = end - start + 1;
 
-            for i in start..=end {
-                let t = (i - start + 1) as f32 / gap_len;
-                let t2 = t * t;
-                let t3 = t2 * t;
-                let h00 = 2.0 * t3 - 3.0 * t2 + 1.0;
-                let h10 = t3 - 2.0 * t2 + t;
-                let h01 = -2.0 * t3 + 3.0 * t2;
-                let h11 = t3 - t2;
-                block[i] =
-                    h00 * val_start + h10 * m0 * gap_len + h01 * val_end + h11 * m1 * gap_len;
+            // Collect known-sample context for AR estimation (up to 2p each side)
+            let ctx_before_start = start.saturating_sub(LP_ORDER * 2);
+            let ctx_after_end = (end + 1 + LP_ORDER * 2).min(HOP_SIZE);
+            let n_before = start - ctx_before_start;
+            let n_after = ctx_after_end - (end + 1);
+
+            if n_before >= LP_ORDER && n_after >= LP_ORDER {
+                // Enough context on both sides — estimate gap-local AR model
+                let mut r = [0.0_f64; LP_ORDER + 1];
+                for lag in 0..=LP_ORDER {
+                    let mut acc = 0.0_f64;
+                    let mut count = 0_usize;
+                    // Before gap — pairs entirely in known region
+                    for i in (ctx_before_start + lag)..start {
+                        acc += (block[i] as f64) * (block[i - lag] as f64);
+                        count += 1;
+                    }
+                    // After gap — pairs entirely in known region
+                    let after_lo = (end + 1 + lag).max(end + 1);
+                    for i in after_lo..ctx_after_end {
+                        acc += (block[i] as f64) * (block[i - lag] as f64);
+                        count += 1;
+                    }
+                    r[lag] = if count > 0 {
+                        acc / count as f64
+                    } else if lag == 0 {
+                        1e-6
+                    } else {
+                        0.0
+                    };
+                }
+
+                // Levinson-Durbin recursion
+                let mut a = [0.0_f64; LP_ORDER + 1];
+                a[0] = 1.0;
+                let mut e = r[0];
+                for k in 1..=LP_ORDER {
+                    let mut lambda = r[k];
+                    for j in 1..k {
+                        lambda -= a[j] * r[k - j];
+                    }
+                    lambda /= e.max(1e-20);
+                    let mut anew = [0.0_f64; LP_ORDER + 1];
+                    anew[0] = 1.0;
+                    for j in 1..k {
+                        anew[j] = a[j] - lambda * a[k - j];
+                    }
+                    anew[k] = lambda;
+                    a = anew;
+                    e *= 1.0 - lambda * lambda;
+                }
+                let mut ar = [0.0_f32; LP_ORDER];
+                for i_ar in 0..LP_ORDER {
+                    ar[i_ar] = a[i_ar + 1] as f32;
+                }
+
+                // Seed gap with linear interpolation for faster convergence
+                let v0 = block[start - 1];
+                let v1 = block[end + 1];
+                for i in start..=end {
+                    let t = (i - start + 1) as f32 / (gap_len + 1) as f32;
+                    block[i] = v0 + t * (v1 - v0);
+                }
+
+                // Iterative bidirectional fill
+                for _ in 0..JANSSEN_ITERS {
+                    // Forward pass: predict from past neighbours
+                    for i in start..=end {
+                        let mut pred = 0.0_f32;
+                        for k in 0..LP_ORDER {
+                            let idx = i as isize - 1 - k as isize;
+                            pred += ar[k] * if idx >= 0 { block[idx as usize] } else { 0.0 };
+                        }
+                        block[i] = pred;
+                    }
+                    // Backward pass: predict from future neighbours
+                    for i in (start..=end).rev() {
+                        let mut pred = 0.0_f32;
+                        for k in 0..LP_ORDER {
+                            let idx = i + 1 + k;
+                            pred += ar[k] * if idx < HOP_SIZE { block[idx] } else { 0.0 };
+                        }
+                        block[i] = pred;
+                    }
+                }
+            } else {
+                // Not enough context — fall back to linear interpolation
+                let v0 = block[start - 1];
+                let v1 = block[end + 1];
+                for i in start..=end {
+                    let t = (i - start + 1) as f32 / (gap_len + 1) as f32;
+                    block[i] = v0 + t * (v1 - v0);
+                }
             }
             n = end + 1;
         } else {

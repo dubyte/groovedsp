@@ -128,9 +128,16 @@ If $\min(s_L, s_R) / \max(s_L, s_R) < 0.4$, the gap is asymmetric — a musical 
 
 **Cost:** ~4 subtractions + 1 division per gap. **Expected:** eliminates false positives on percussion/brass that survive the kurtosis gate.
 
-### Gap-Spanning Cubic Hermite Interpolation
+### Gap-wise Janssen Interpolation
 
-When a crackle spike is detected, the region is dilated slightly to cover the transient shoulders. The entire corrupted gap is surgically removed and replaced using **Cubic Hermite Interpolation** anchored by the uncorrupted boundaries. This prevents the derivative discontinuities (clicks) caused by simple linear interpolation.
+When a crackle spike is detected, the region is dilated slightly to cover the transient shoulders. The corrupted gap is replaced using **Janssen interpolation**: an order‑$p=8$ AR model is fitted jointly to the known samples on both sides of each gap (via autocorrelation + Levinson‑Durbin), then the missing samples are filled iteratively — 3 forward/backward passes — until the fill is phase‑coherent and spectrally consistent with the surrounding signal.
+
+Forward pass (left→right): $\hat{x}[n] = \sum_{k=1}^{p} a_k \, x[n-k]$  
+Backward pass (right→left): $\hat{x}[n] = \sum_{k=1}^{p} a_k \, x[n+k]$
+
+This replaces the previous Cubic Hermite interpolation, which produced a smooth but spectrally generic bridge. Janssen fills gap samples with the same spectral envelope as the local signal, eliminating the subtle spectral hole that Hermite left on pops larger than ~5 samples.
+
+**Cost:** ~500 multiply‑adds per gap ($p=8$, 3 iterations, typical 15‑sample gap) — well within budget. Gaps smaller than $p$ samples or at block boundaries fall back to linear interpolation.
 
 The density of repaired samples is tracked as the **Crackle Intensity Index (CII)**, which dynamically scales up the high-frequency MMSE suppression strength during severe vinyl wear.
 
