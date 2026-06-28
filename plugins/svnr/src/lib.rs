@@ -388,18 +388,34 @@ fn apply_tkeo_repair(
         return;
     }
 
+    // H2: half-sensitivity curve (L001) — reintroduced 2026-06-27. The linear ramp
+    // (1.0 - s) collapsed the threshold toward the 0.01 floor at high sensitivity,
+    // causing TKEO to repair musical transients (drum attacks, picks) along with
+    // dust. The 0.5* halving makes the curve reach a sane 6.0 at max (not 0.01),
+    // matching docs/mathematics.md §7. Rung (i): retune a constant.
+    // Predicted: A_pres min↑ (fewer clean-transient repairs), O_sup↓; guard R_click.
     let click_threshold = if click_sense > 0.0 {
-        12.0 * (1.0 - click_sense).max(0.01)
+        12.0 * (1.0 - 0.5 * click_sense).max(0.01)
     } else {
         f32::MAX
     };
     let crackle_threshold = if crackle_sense > 0.0 {
-        5.0 * (1.0 - crackle_sense).max(0.01)
+        5.0 * (1.0 - 0.5 * crackle_sense).max(0.01)
     } else {
         f32::MAX
     };
 
     repaired.fill(false);
+
+    // H3: L003 crest-factor guard — capture pre-repair crest for the guard check.
+    // If the block had a strong transient (crest > 7) that the repair crushed
+    // > 30%, we dampen by blending toward the block mean, preserving musical
+    // punch. AGENTS.md: "crest factor guard mixing at 0.4".
+    let pre_sq: f32 = block.iter().map(|x| x * x).sum();
+    let pre_rms = (pre_sq / HOP_SIZE as f32).sqrt();
+    let pre_peak = block.iter().fold(0.0f32, |m, &x| m.max(x.abs()));
+    let crest_before = if pre_rms > 1e-10 { pre_peak / pre_rms } else { 1.0 };
+
     let mut hpf = [0.0; HOP_SIZE];
     for n in 1..HOP_SIZE {
         hpf[n] = block[n] - block[n - 1];
@@ -497,6 +513,22 @@ fn apply_tkeo_repair(
             n = end + 1;
         } else {
             n += 1;
+        }
+    }
+
+    // H3: L003 crest-factor guard — if the repair crushed a high-crest
+    // block (>7.0) by more than 30%, blend 40% back toward the block mean
+    // to preserve musical punch. No effect on clean passages (crest <= 7).
+    if crest_before > 7.0 {
+        let sq: f32 = block.iter().map(|x| x * x).sum();
+        let after_rms = (sq / HOP_SIZE as f32).sqrt();
+        let after_peak = block.iter().fold(0.0f32, |m, &x| m.max(x.abs()));
+        let crest_after = if after_rms > 1e-10 { after_peak / after_rms } else { 1.0 };
+        if crest_after < crest_before * 0.7 {
+            let mean = block.iter().sum::<f32>() / HOP_SIZE as f32;
+            for x in block.iter_mut() {
+                *x = 0.4 * mean + 0.6 * *x;
+            }
         }
     }
 }
