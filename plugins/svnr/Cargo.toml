@@ -2,6 +2,11 @@
 name = "svnr"
 version = "0.1.0"
 edition = "2024"
+description = "Real-time vinyl surface noise reduction LADSPA plugin for Groove DSP — spectral noise reduction, MCRA floor tracking, TKEO crackle scaling, and transient onset protection"
+authors = ["Sinuhe Tellez <dubyte@gmail.com>"]
+license = "GPL-3.0"
+keywords = ["audio", "dsp", "noise-reduction", "vinyl", "ladspa", "real-time", "restoration", "spectral"]
+repository = "https://github.com/dubyte/groovedsp"
 
 [lib]
 name = "svnr"
