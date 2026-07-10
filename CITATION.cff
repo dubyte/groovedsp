@@ -1,0 +1,19 @@
+cff-version: 1.2.0
+message: "If you use Groove DSP in your research, please cite it as below."
+type: software
+title: "Groove DSP — Real-Time Vinyl Restoration System"
+authors:
+  - family-names: Tellez
+    given-names: Sinuhe
+    email: dubyte@gmail.com
+repository-code: "https://github.com/dubyte/groovedsp"
+url: "https://github.com/dubyte/groovedsp"
+license: GPL-3.0
+keywords:
+  - audio-restoration
+  - digital-signal-processing
+  - vinyl
+  - noise-reduction
+  - raspberry-pi
+  - real-time-audio
+  - ladspa
