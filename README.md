@@ -1,220 +1,105 @@
-# Groove DSP — Headless Real-Time Vinyl Restoration System
+# Groove DSP — Real-Time Vinyl Restoration for Raspberry Pi
 
-**Groove DSP** is a real-time, low-latency audio restoration system designed to run as a headless appliance on a Raspberry Pi 5. It removes pops, clicks, sibilance, and continuous surface noise from vinyl playback before it reaches your amplifier, restoring worn and damaged records in real-time.
+**Groove DSP** removes pops, clicks, surface crackle, and hiss from your vinyl records — in real time, as you play them. It sits between your turntable and amplifier on a Raspberry Pi 5, cleaning up the audio before it reaches your speakers.
 
-The system is configured and monitored via a modern, dynamic web-control dashboard accessible from any phone, tablet, or browser on your local network.
-
----
-
-## 📐 System Architecture
-
-The pipeline processes analog audio from your turntable phono pre-amplifier, digitized by a high-quality ADC, runs it through low-latency digital signal processing (DSP) stages in JACK2, and outputs restored analog audio to your amplifier.
-
-```
-                  +---------------------------------------+
-                  |               Turntable               |
-                  +---------------------------------------+
-                                      |
-                                      v
-                  +---------------------------------------+
-                  |          Phono Pre-amplifier          |
-                  +---------------------------------------+
-                                      |
-                                      v
-         +---------------------------------------------------------+
-         |     HiFiBerry DAC2 ADC Pro (3.5mm ADC Analog Input)     |
-         +---------------------------------------------------------+
-                                      |
-                                      v
-+-------------------------------------|--------------------------------------+
-| Raspberry Pi 5                      v                                      |
-|                                                                            |
-|   +-----------------------+              +-----------------------------+   |
-|   |         JACK2         | <==========> |      Carla Standalone       |   |
-|   |     Audio Server      |  (JACK IPC)  |      C++ Engine Host        |   |
-|   +-----------------------+              |   (via ctypes in Python)    |   |
-|               ^                          +-----------------------------+   |
-|               |                                         ^                  |
-|               | (Dynamic JACK Routing)                  | (Dynamic OSC)    |
-|               v                                         v                  |
-|   +--------------------------------------------------------------------+   |
-|   |                         apply_settings.py                          |   |
-|   +--------------------------------------------------------------------+   |
-|                                     ^                                      |
-|                                     | (Writes config / Triggers apply)     |
-|                                     v                                      |
-|   +--------------------------------------------------------------------+   |
-|   |                 run_web.py (Flask Web Dashboard)                   |   |
-|   |                     Runs on http://0.0.0.0:5000                    |   |
-|   +--------------------------------------------------------------------+   |
-+-------------------------------------|--------------------------------------+
-                                      |
-                                      v
-         +---------------------------------------------------------+
-         |      HiFiBerry DAC2 ADC Pro (RCA DAC Analog Output)     |
-         +---------------------------------------------------------+
-                                      |
-                                      v
-                  +---------------------------------------+
-                  |            Audio Amplifier            |
-                  +---------------------------------------+
-                                      |
-                                      v
-                  +---------------------------------------+
-                  |               Speakers                |
-                  +---------------------------------------+
-```
+No computer required during playback. Control everything from a web dashboard on your phone, tablet, or laptop.
 
 ---
 
-## 🛠️ Hardware Requirements & Setup
+## What You'll Hear
 
-- **Raspberry Pi 5** (4GB or 8GB RAM, official Active Cooler required).
-- **HiFiBerry DAC2 ADC Pro HAT** (combines stereo analog line-in and line-out).
-- **Official Raspberry Pi 27W USB-C Power Supply** (standard USB chargers can sag under Pi 5 real-time CPU spikes, causing audio dropouts).
-- **Turntable & Pre-amp**: Turntable $\rightarrow$ Phono Pre-amplifier $\rightarrow$ 3.5mm Stereo ADC Input (on the HiFiBerry HAT).
-- **Amplifier & Speakers**: RCA DAC Output (on the HiFiBerry HAT) $\rightarrow$ Audio Amplifier Input $\rightarrow$ Speakers.
+- **Fewer pops and clicks** — Sharp transient noises from dust and scratches are softened
+- **Less surface crackle** — The continuous "frying" sound of worn grooves is reduced
+- **Preserved music** — Bass, vocals, and cymbals stay intact; only the damage is removed
+- **Adjustable strength** — Dial restoration up or down from the web interface to match your record condition
+
+---
+
+## What You'll Need
+
+| Item | What It Is | Why It Matters |
+|:---|:---|:---|
+| **Raspberry Pi 5** (4GB or 8GB) | The small computer that runs everything | Needs the official Active Cooler and 27W USB-C power supply. Undervolting causes audio dropouts |
+| **HiFiBerry DAC2 ADC Pro HAT** | A sound card that adds analog inputs and outputs to the Pi | Captures your turntable's audio and sends restored audio to your amplifier |
+| **Turntable + Phono Pre-amplifier** | Your existing vinyl setup | The pre-amp must have a line-level output (not "phono" output) |
+| **Audio Amplifier + Speakers** | Your existing stereo | Receives the restored line-level signal |
+| **RCA-to-3.5mm adapter** | Connects your pre-amp to the HiFiBerry | The HiFiBerry's 3.5mm jack is the **input**; the RCA jacks are the **output** |
 
 > [!IMPORTANT]
-> **Wiring Configuration:** The 3.5mm jack on the HiFiBerry HAT is the **analog line-in ADC input** (connect your phono pre-amplifier here using an RCA-to-3.5mm adapter). The RCA jacks on the HiFiBerry HAT are the **analog line-out DAC output** (connect these to your speaker amplifier).
+> **Wiring:** Connect your phono pre-amplifier's output to the **3.5mm jack** on the HiFiBerry HAT (using an RCA-to-3.5mm cable). Connect the HiFiBerry's **RCA jacks** to your amplifier's input.
 
 ---
 
-## 📂 Project Component Guide
+## How It Works (The Simple Version)
 
-| Path | Description |
-|:---|:---|
-| [run.sh](run.sh) | The main startup orchestrator. It waits for the HiFiBerry card, configures mixer input gains, launches JACK2, starts the Carla engine host, and manages pipeline restarts. |
-| [config.txt](config.txt) | Firmware settings and overlays required to disable onboard/HDMI audio and enable the HiFiBerry HAT on the Pi 5. |
-| [plugins/svnr/](plugins/svnr/) | The Rust LADSPA plugin source. Implements spectral noise reduction, MCRA floor tracking, TKEO crackle scaling, and transient onset protection. |
-| [backend/run_backend.py](backend/run_backend.py) | Connects to Carla's C++ DLL via Python `ctypes`, initializes the audio engine, loads VST2/LADSPA plugins, and registers the OSC parameter server. |
-| [backend/apply_settings.py](backend/apply_settings.py) | Reads `config.json` and updates the active JACK routing paths and plugin parameters dynamically without interrupting audio playback. |
-| [backend/run_web.py](backend/run_web.py) | Entry point to launch the Flask web server. |
-| [backend/app/](backend/app/) | Reorganized Flask application containing HTTP routes (`routes.py`) and index dashboard markup (`templates/index.html`). |
-| [systemd/](systemd/) | Systemd unit files to start the audio pipeline (`groovedsp.service`) and Flask dashboard (`groovedsp-web.service`) on boot with real-time process priorities. |
-| [docs/mathematics.md](docs/mathematics.md) | Comprehensive breakdown of the DSP, filters, and mathematical equations. |
+Your turntable's signal goes into the Raspberry Pi, gets converted to digital audio, runs through three cleaning stages, then converts back to analog and goes to your amplifier. The whole process takes less than 3 milliseconds — you won't hear any delay.
+
+The web dashboard lets you turn restoration on or off, adjust how aggressive the cleaning is, and run calibration tools.
 
 ---
 
-## 🚀 Installation & Setup
+## Quick Start
 
-### 1. OS & ALSA Base Configuration
-Install **Raspberry Pi OS Lite (64-bit)** to an SD card. Set up SSH and Wi-Fi, boot your Pi 5, and install the base audio dependencies:
-```bash
-sudo apt update && sudo apt full-upgrade -y
-sudo apt install -y jackd2 libjack-jackd2-0 git cmake build-essential alsa-utils libasound2-dev python3-pip python3-venv
-sudo usermod -a -G audio $USER
-```
-Reboot to apply the audio group privileges.
+1. **Install the OS** — Flash Raspberry Pi OS Lite (64-bit) to an SD card, enable SSH, and boot the Pi 5
+2. **Attach the HiFiBerry HAT** — Mount it on the Pi's GPIO header before powering on
+3. **Install dependencies** — Run the setup commands (see [INSTALL.md](INSTALL.md) for the full step-by-step guide)
+4. **Build the software** — Compile the audio processing plugin and install the web dashboard
+5. **Open the dashboard** — Visit `http://groovedsp.local:5000` on any device on your network
 
-### 2. Disable Conflicting Audio Services
-Disable PipeWire and PulseAudio to prevent ALSA lock conflicts with JACK2:
-```bash
-systemctl --user --now disable pipewire pipewire-pulse wireplumber
-sudo systemctl disable pipewire pipewire-pulse wireplumber
-```
-
-### 3. Load the HiFiBerry Overlay
-Append the contents of [config.txt](config.txt) to the bottom of `/boot/firmware/config.txt`. Re-boot the Pi 5, and verify that the card is detected:
-```bash
-aplay -l
-# Should output card list showing 'sndrpihifiberry'
-```
-
-### 4. Compile Carla Standalone C++ Host
-Clone and compile Carla Standalone to generate the ctypes library:
-```bash
-mkdir -p ~/Downloads/builds
-cd ~/Downloads/builds
-git clone --recursive https://github.com/falkTX/Carla.git
-cd Carla
-make NOOPT=true HAVE_HYLIA=false -j$(nproc)
-sudo make install
-```
-
-### 5. Install Airwindows VST2 Plugins
-Groove DSP relies on Airwindows VST2 plug-ins for transient pops and sibilance pre-processing. Create your VST folder, download the Linux AArch64 binaries, and copy them:
-```bash
-mkdir -p ~/.vst
-# Download and place 'DeCrackle.so' and 'DeBess.so' into ~/.vst/
-```
-
-### 6. Build the Rust SVNR Plugin
-Build and install the custom Surface Vinyl Noise Reduction (SVNR) LADSPA plugin:
-```bash
-cd ~/groovedsp/plugins/svnr
-cargo build --release
-mkdir -p ~/.ladspa
-cp target/release/libsvnr.so ~/.ladspa/svnr.so
-```
-
-### 7. Deploy Virtual Environment & Services
-Deploy the Flask python package dependencies:
-```bash
-cd ~/groovedsp
-python3 -m venv groovedsp-venv
-groovedsp-venv/bin/pip install Flask jack-client
-```
-
-Install and enable the systemd service configurations:
-```bash
-# 1. Main audio pipeline (system-level)
-sudo cp systemd/groovedsp.service /etc/systemd/system/
-sudo mkdir -p /etc/systemd/system/groovedsp.service.d
-sudo cp systemd/groovedsp.service.d/realtime.conf /etc/systemd/system/groovedsp.service.d/
-sudo systemctl daemon-reload
-sudo systemctl enable --now groovedsp.service
-
-# 2. Web interface dashboard (user-level)
-mkdir -p ~/.config/systemd/user/
-cp systemd/groovedsp-web.service ~/.config/systemd/user/
-loginctl enable-linger $USER
-systemctl --user daemon-reload
-systemctl --user enable --now groovedsp-web.service
-```
+For detailed installation instructions, see **[INSTALL.md](INSTALL.md)**.
 
 ---
 
-## 🎛️ Web Dashboard & Restoration Modes
+## The Web Dashboard
 
-Once the services are active, navigate to `http://<raspberry-pi-ip>:5000` (or `http://groovedsp.local:5000`) on any local device.
+Once running, open `http://<raspberry-pi-ip>:5000` or `http://groovedsp.local:5000`.
 
-### Restoration Engine Toggle
-- **ON**: Full active processing chain (DeCrackle $\rightarrow$ DeBess $\rightarrow$ SVNR $\rightarrow$ Analog Output).
-- **OFF**: Direct bypass routing connecting capture ADC directly to playback DAC.
+### Main Controls
 
-### Advanced Tuning
-Groove DSP includes specialized tools to perfectly match the algorithm to your turntable hardware and specific vinyl records:
-- **Auto-Calibrate Input Gain**: Play the loudest part of a record and click this button. The system will measure your cartridge's peak output and automatically align the DeCrackle threshold limits to ensure transients are never damaged.
-- **Learn Surface Noise**: Drop the needle on a silent lead-in groove and click this button. The SVNR engine will capture a 5-second frequency fingerprint of the noise floor and surgically subtract it from the music.
+- **Restoration On/Off** — Toggle the full processing chain. When off, audio passes through unchanged (useful for A/B comparisons)
+- **Restoration Strength** — A slider from 0% to 100%. Start around 50% and adjust to taste. Higher values remove more noise but may soften transients
 
----
+### Calibration Tools
 
-## 📦 Debian Packaging (Optional)
-
-For deployment on Debian-based systems (like Raspberry Pi OS), you can compile the Rust plugin, package the Python code, and build a `.deb` package automatically:
-
-```bash
-# Make the build script executable and run it
-chmod +x package_deb.sh
-./package_deb.sh
-```
-
-This generates `groovedsp.deb` in the root of the project. You can install it on your Raspberry Pi using:
-
-```bash
-sudo apt install ./groovedsp.deb
-```
-
-The package automatically installs:
-- The compiled Rust SVNR plugin to `/usr/lib/ladspa/svnr.so`.
-- The Flask backend, requirements, and scripts to `/opt/groovedsp/`.
-- Systemd service configurations to system-wide paths.
-- Creates a Python virtual environment and installs dynamic dependencies under `/opt/groovedsp/venv` automatically on installation.
+- **Auto-Calibrate Input Gain** — Play the loudest part of a record and click this. The system measures your cartridge's output and sets safe thresholds so drum hits don't get damaged
+- **Learn Surface Noise** — Drop the needle on a silent lead-in groove (before the music starts) and click this. The system listens for 5 seconds, learns your specific noise fingerprint, and uses it to clean the rest of the record more precisely
 
 ---
 
-## 📖 Further Reading
-- [DSP Mathematics & Equations](docs/mathematics.md)
-- [Changelog](CHANGELOG.md)
-- [Developer & Contribution Guide](CONTRIBUTING.md)
+## Troubleshooting
+
+| Problem | Likely Cause | Fix |
+|:---|:---|:---|
+| No sound at all | JACK audio server not running | Check `systemctl status groovedsp.service` and reboot |
+| Audio dropouts / stuttering | Insufficient power | Use the official Raspberry Pi 27W PSU, not a phone charger |
+| Dashboard won't load | Firewall or wrong IP | Verify the Pi's IP with `hostname -I`; ensure port 5000 is open |
+| Very quiet output | Input gain too low | Run **Auto-Calibrate Input Gain** from the dashboard |
+| Harsh, metallic sound | Restoration strength too high | Lower the strength slider to 30-40% |
+| Can't find Airwindows plugins | Download location unclear | See [INSTALL.md](INSTALL.md) Step 4 for the download link and exact file names |
+
+---
+
+## Project Overview
+
+| Component | Language | Purpose |
+|:---|:---|:---|
+| [plugins/svnr/](plugins/svnr/) | Rust | The core noise-reduction audio plugin |
+| [backend/](backend/) | Python | Web dashboard and audio engine control |
+| [systemd/](systemd/) | — | Auto-start services on boot |
+| [run.sh](run.sh) | Bash | Main startup script (waits for hardware, starts everything) |
+
+---
+
+## Further Reading
+
+- **[INSTALL.md](INSTALL.md)** — Complete step-by-step installation guide with all commands
+- **[docs/technical-overview.md](docs/technical-overview.md)** — System architecture, glossary, and advanced topics for developers
+- **[docs/mathematics.md](docs/mathematics.md)** — Deep dive into the DSP algorithms and equations
+- **[CONTRIBUTING.md](CONTRIBUTING.md)** — How to build, test, and contribute code changes
+- **[CHANGELOG.md](CHANGELOG.md)** — Version history and feature additions
+
+---
+
+## License
+
+Groove DSP is open-source software. See the repository for license details.
