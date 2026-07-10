@@ -31,9 +31,23 @@ def process(frames):
 client.activate()
 time.sleep(0.2)
 
+import re
+
+
+def find_jack_port(client, pattern, is_input=True):
+    # Query JACK server directly via jack-client, no subprocess needed.
+    ports = client.get_ports(is_output=not is_input, is_audio=True, is_midi=False, is_physical=True)
+    for port in ports:
+        if re.search(pattern, port.name):
+            return port.name
+    return None
+
+
 try:
-    client.connect("system:capture_1", "AudioCapture:in_raw")
-    client.connect("SVNR:Output Left", "AudioCapture:in_clean")
+    capture_port = find_jack_port(client, r"system:capture_(1|left|L|.*_1)", is_input=True) or "system:capture_1"
+    svnr_port = find_jack_port(client, r"SVNR.*Output.*Left", is_input=False) or "SVNR:Output Left"
+    client.connect(capture_port, "AudioCapture:in_raw")
+    client.connect(svnr_port, "AudioCapture:in_clean")
 except Exception as e:
     print(f"Connection error: {e}")
     client.deactivate()

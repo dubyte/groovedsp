@@ -1,6 +1,5 @@
 import jack
 import time
-import math
 import sys
 import os
 import json
@@ -12,6 +11,7 @@ in_raw = client.inports.register("in_raw")
 
 raw_data = []
 
+
 @client.set_process_callback
 def process(frames):
     global raw_data
@@ -22,6 +22,7 @@ def process(frames):
             raw_data.extend(raw_arr.tolist())
     except Exception:
         pass
+
 
 client.activate()
 time.sleep(0.2)

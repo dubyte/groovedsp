@@ -10,6 +10,8 @@ Wants=sound.target
 Type=simple
 User=groovedsp
 Environment="HOME=/var/lib/groovedsp"
+Environment="CARLA_FRONTEND_PATH=/home/dubyte/Downloads/builds/Carla/source/frontend"
+Environment="LD_LIBRARY_PATH=/usr/local/lib/carla"
 Environment="JACK_NO_AUDIO_RESERVATION=1"
 WorkingDirectory=/opt/groovedsp
 ExecStart=/opt/groovedsp/run.sh

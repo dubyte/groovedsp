@@ -1,27 +1,29 @@
 # Groove DSP Mathematical Documentation
 
-Groove DSP employs a multi-stage real-time audio restoration pipeline designed specifically for vinyl playback. The core surface noise reduction is performed in the frequency domain by the custom Rust LADSPA plugin (`svnr`). This document details the mathematical framework and algorithms behind the restoration process.
+Groove DSP employs a multi-stage real-time audio restoration pipeline designed specifically for vinyl playback. The core surface noise reduction is performed in the frequency domain by the custom Rust LADSPA plugin (`svnr`). This document details the mathematical framework and algorithms behind the V2 Architecture restoration process.
 
 ---
 
 ## 1. Short-Time Fourier Transform (STFT) Analysis & Synthesis
 
-The continuous audio stream is segmented into overlapping frames, windowed, and transformed into the frequency domain. 
+The continuous audio stream is segmented into overlapping frames, windowed, and transformed into the frequency domain.
 
 ### Analysis
+
 - **Frame Size ($N$):** $1024$ samples
 - **Hop Size ($R$):** $512$ samples (50% overlap)
-- **Window Function ($w(n)$):** Periodic Hanning window to satisfy the Constant Overlap-Add (COLA) constraint:
-  $$w(n) = 0.5 \left( 1 - \cos\left( \frac{2\pi n}{N - 1} \right) \right), \quad 0 \le n < N$$
+- **Window Function ($w(n)$):** Periodic sqrt-Hann window to perfectly satisfy the Constant Overlap-Add (COLA) constraint:
+  $$w(n) = \sqrt{0.5 \left( 1 - \cos\left( \frac{2\pi n}{N} \right) \right)}, \quad 0 \le n < N$$
+  *(Note: The denominator is exactly $N$ to preserve periodicity and symmetry across overlaps).*
 - **FFT:** Transforms a real signal block of size $N$ into $M = N/2 + 1 = 513$ complex bins:
   $$Y(k, l) = \sum_{n=0}^{N-1} x(l \cdot R + n) w(n) e^{-j \frac{2\pi}{N} k n}$$
-  where $k$ represents the frequency bin index and $l$ represents the frame index.
 
 ### Synthesis (IFFT & Overlap-Add)
+
 - Reconstructed spectral bins are transformed back into time-domain grains via the Inverse DFT (IFFT).
 - A synthesis window and scaling factor are applied to reconstruct the output stream:
   $$x_{out}(n) = \sum_{l} x_{grain}(n - l \cdot R) \cdot w(n - l \cdot R) \cdot \frac{1}{N}$$
-  where the factor $\frac{1}{N}$ compensates for the unnormalized IFFT. The sqrt-Hann analysis and synthesis windows combine to a Hann window whose COLA sum is 1.0 at 50% overlap, so no additional window normalization is required.
+  where the factor $\frac{1}{N}$ compensates for the unnormalized IFFT. The sqrt-Hann analysis and synthesis windows combine to a standard Hann window whose COLA sum is exactly $1.0$ at 50% overlap, requiring no further division.
 
 ---
 
@@ -30,112 +32,199 @@ The continuous audio stream is segmented into overlapping frames, windowed, and 
 The core noise reduction uses the Ephraim-Malah Minimum Mean-Square Error Short-Time Spectral Amplitude (MMSE-STSA) estimator. This algorithm computes a gain factor $G(k, l) \in [0, 1]$ applied to each complex bin $Y(k, l)$ to estimate the clean signal spectral magnitude $\hat{X}(k, l) = G(k, l) Y(k, l)$.
 
 ### Signal & Noise Models
+
 The complex clean spectral components $X(k, l)$ and noise components $D(k, l)$ are modeled as zero-mean, independent Gaussian random variables. The noise variance (power spectral density) for bin $k$ is defined as:
 $$\lambda_d(k, l) = E\left[ |D(k, l)|^2 \right]$$
 
 ### SNR Parameters
+
 The gain estimator is driven by two signal-to-noise ratios (SNRs):
+
 1. **A Posteriori SNR ($\gamma(k, l)$):** The instantaneous ratio of noisy signal power to noise floor power:
    $$\gamma(k, l) = \frac{|Y(k, l)|^2}{\lambda_d(k, l)}$$
-2. **A Priori SNR ($\xi(k, l)$):** The ratio of clean signal power to noise floor power:
-   $$\xi(k, l) = \frac{E\left[ |X(k, l)|^2 \right]}{\lambda_d(k, l)}$$
+2. **A Priori SNR ($\xi(k, l)$):** The ratio of clean signal power to noise floor power.
 
 ### Decision-Directed Estimation of $\xi(k, l)$
-To prevent the rapid spectral amplitude fluctuations that cause "musical noise" (watery artifacts), the a priori SNR is updated using the Decision-Directed (DD) method smoothing:
-$$\hat{\xi}(k, l) = \alpha_{dd} \frac{|\hat{X}(k, l-1)|^2}{\lambda_d(k, l-1)} + (1 - \alpha_{dd}) \max(\gamma(k, l) - 1, 0)$$
-where $\alpha_{dd} = 0.98$ is the recursive smoothing coefficient.
+
+To prevent rapid spectral amplitude fluctuations that cause "musical noise" (watery artifacts), the a priori SNR is updated using Decision-Directed (DD) smoothing:
+$$\hat{\xi}(k, l) = \alpha_{dd} \frac{|\hat{X}(k, l-1)|^2}{\lambda_d(k, l)} + (1 - \alpha_{dd}) \max(\gamma(k, l) - 1, 0)$$
+where $\alpha_{dd} = 0.92$ is the recursive smoothing coefficient.
+
+*Implementation note:* the denominator uses the **current** noise estimate $\lambda_d(k, l)$ rather than the previous frame's $\lambda_d(k, l-1)$. Since MCRA updates slowly ($\alpha_d \in [0.85, 1.0]$), the frame‑to‑frame change is negligible (<0.1 dB impact on gain). This matches the actual code path.
 
 ### MMSE-STSA Gain Formula
+
 The optimal gain function under the MMSE-STSA criterion is:
 $$G(k, l) = \frac{\sqrt{\pi}}{2} \frac{\sqrt{v(k, l)}}{\gamma(k, l)} \exp\left( -\frac{v(k, l)}{2} \right) \left[ (1 + v(k, l)) I_0\left( \frac{v(k, l)}{2} \right) + v(k, l) I_1\left( \frac{v(k, l)}{2} \right) \right]$$
-where:
-- $v(k, l) = \frac{\xi(k, l)}{1 + \xi(k, l)} \gamma(k, l)$
-- $I_0$ and $I_1$ are the modified Bessel functions of the first kind of zeroth and first order, respectively.
-
-*Optimization Note:* To maintain low latency, the confluent hypergeometric factor $M(v) = \exp(-v/2) [ (1+v)I_0(v/2) + vI_1(v/2) ]$ is precalculated and loaded into a Look-Up Table (LUT) in `lib.rs`, with linear interpolation used at runtime.
+where $v(k, l) = \frac{\xi(k, l)}{1 + \xi(k, l)} \gamma(k, l)$. The confluent hypergeometric factor is precalculated and loaded into a Look-Up Table (LUT) for real-time performance.
 
 ---
 
-## 3. Minima Controlled Recursive Averaging (MCRA)
+## 3. Improved Minima Controlled Recursive Averaging (IMCRA)
 
-To track the noise floor power spectrum $\lambda_d(k, l)$ dynamically, Groove DSP implements Minima Controlled Recursive Averaging (MCRA). This algorithm differentiates between signal presence and background noise by monitoring local minima.
+To track the noise floor power spectrum $\lambda_d(k, l)$ dynamically, Groove DSP implements Improved MCRA (IMCRA), which uses continuous Signal Presence Probability (SPP) instead of binary decisions.
 
-### Power Smoothing
-The noisy power spectrum is smoothed temporally:
+### Power Spectrum Smoothing
+
+The noisy power spectrum is smoothed temporally to reduce variance. No frequency-domain smoothing is applied to the power — that is reserved for the SPP refinement stage:
 $$P_{smooth}(k, l) = \alpha_s P_{smooth}(k, l-1) + (1 - \alpha_s) |Y(k, l)|^2$$
-where $\alpha_s = 0.92$.
 
 ### Minimum Tracking
-A sliding minimum of the smoothed power spectrum is tracked over two overlapping observation windows of size $D = 2 \cdot M_{half}$ (where $M_{half} = 47$ frames, representing $\approx 0.5$ seconds):
+
+A sliding minimum of the temporally-smoothed power spectrum is tracked over two overlapping observation windows of size $D$ (representing $\approx 0.5$ seconds):
 $$P_{min}(k, l) = \min_{l' \in [l-D, l]} P_{smooth}(k, l')$$
 
-### Signal Presence Decision
-The ratio of smoothed power to the local minimum determines signal presence:
-$$S_r(k, l) = \frac{P_{smooth}(k, l)}{P_{min}(k, l)}$$
-$$I(k, l) = \begin{cases} 1 & \text{if } S_r(k, l) > \delta_{mcra} \\ 0 & \text{otherwise} \end{cases}$$
-where $\delta_{mcra} = 2.5$ is the decision threshold.
+### Continuous Signal Presence Probability (SPP)
+
+A rough signal presence indicator uses a decision-directed a priori SNR estimate (rather than the simpler power‑ratio exponential in canonical IMCRA) for more conservative noise tracking — vinyl restoration must not absorb sustained tones:
+$$\xi_{rough}(k, l) = 0.92 \cdot \xi_{rough}(k, l-1) + 0.08 \cdot \max(\gamma_{rough}(k, l) - 1, 0)$$
+$$v_{rough}(k, l) = \frac{\xi_{rough}(k, l)}{1 + \xi_{rough}(k, l)} \cdot \gamma_{rough}(k, l)$$
+$$p_{rough}(k, l) = 1 - \frac{1}{1 + \xi_{rough}(k, l)} \cdot \exp(-v_{rough}(k, l))$$
+This rough SPP is then frequency-smoothed via a 3-bin moving average and recursively smoothed in time using a first-order filter to yield a refined continuous probability $p(k, l) \in [0, 1]$:
+$$p_{refined}(k, l) = \frac{1}{3} \sum_{i=-1}^{1} p_{rough}(k+i, l)$$
+$$p(k, l) = 0.9 \cdot p(k, l-1) + 0.1 \cdot p_{refined}(k, l)$$
+This two-stage frequency-time smoothing of the SPP (not the power spectrum) matches the canonical IMCRA paper and ensures robust probability transitions without blurring the spectral estimate used for minimum tracking.
 
 ### Dynamic Tracker Freeze
-The noise floor update rate is adaptively altered based on the presence decision indicator:
-$$\alpha_d(k, l) = \alpha_{slow} \cdot I(k, l) + \alpha_{fast} \cdot (1 - I(k, l))$$
-where:
-- $\alpha_{slow} = 1.0$ (Dynamic freeze)
-- $\alpha_{fast} = 0.85$ (Averages quiet passages)
+
+The noise floor update rate is adaptively interpolated based on the continuous SPP indicator:
+$$\alpha_d(k, l) = 1.0 \cdot p(k, l) + 0.85 \cdot (1 - p(k, l))$$
+
+*Key Advantage:* When music is active ($p \approx 1.0$), $\alpha_d = 1.0$, **completely freezing** the noise tracker. This prevents the algorithm from slowly absorbing sustained acoustic instruments. The old value $0.996$ allowed ~0.4% leakage per frame; $1.0$ is a true hard freeze (verified H5, 2026‑06‑27).
 
 The noise power spectrum is updated recursively:
 $$\lambda_d(k, l) = \alpha_d(k, l) \lambda_d(k, l-1) + (1 - \alpha_d(k, l)) |Y(k, l)|^2$$
 
-*Key Advantage:* Because $\alpha_{slow} = 1.0$, when music is active ($I(k,l) = 1$), the noise update freezes completely. This prevents the tracker from slowly swallowing sustained acoustic instruments or synthesizer notes.
+*Key Advantage:* When music is active ($p \approx 1.0$), $\alpha_d$ approaches $1.0$, completely freezing the noise tracker. This prevents the algorithm from slowly swallowing sustained acoustic instruments or synthesizer notes.
 
 ---
 
-## 4. Teager-Kaiser Energy & Crackle Intensity Index (CII)
+## 4. Teager-Kaiser Energy & Gap-Spanning Cubic Repair
 
-To target continuous surface crackle and pops without dampening overall brightness, the system dynamically calculates a Crackle Intensity Index (CII) in the time domain using the Teager-Kaiser Energy Operator (TKEO).
+To target aggressive surface crackle and pops, the system runs a time-domain pre-processor using the Teager-Kaiser Energy Operator (TKEO).
 
-### Pre-Filtering
-The input signal is high-pass filtered to isolate high-frequency crackle transients:
-$$y(n) = 0.56 \cdot \left( y(n-1) + x(n) - x(n-1) \right)$$
+### True Variance & TKEO Operation
 
-### TKEO Operator
-The non-linear energy operator $\Psi[\cdot]$ is computed:
+The input signal is first High-Pass Filtered (HPF) to isolate high-frequency crackle transients. The non-linear energy operator $\Psi[\cdot]$ is computed:
 $$\Psi[y(n)] = y^2(n-1) - y(n) y(n-2)$$
 
-### Spike Density Tracking
-A threshold is set based on the rolling mean TKEO value:
-$$T_{tkeo}(n) = 15.0 \cdot \mu_{\Psi}(n)$$
-where $\mu_{\Psi}(n) = 0.999 \cdot \mu_{\Psi}(n-1) + 0.001 \cdot |\Psi[y(n)]|$. If $|\Psi[y(n)]| > T_{tkeo}(n)$, a crackle spike is recorded.
+A dynamic threshold is calculated strictly from the true variance of the HPF block to ensure it scales precisely with the music's volume, preventing false triggers on loud high notes:
+$$\sigma^2 = \frac{1}{R} \sum_{n=1}^{R} y^2(n)$$
+$$\text{Trigger if: } |\Psi[y(n)]| > T_{click} \cdot \sigma^2$$
 
-The density of spikes is averaged recursively:
-$$D_{spike}(n) = 0.9999 \cdot D_{spike}(n-1) + 0.0001 \cdot \mathbb{I}_{spike}(n)$$
-$$\text{CII}(n) = \text{clamp}\left( D_{spike}(n) \cdot 500, 0.0, 1.0 \right)$$
-The CII is used to dynamically scale up the noise subtraction target weights in the treble band during crackle bursts, leaving the audio clear when the vinyl surface is clean.
+### Gap-Spanning Cubic Hermite Interpolation
 
----
+When a crackle spike is detected, the region is dilated slightly to cover the transient shoulders. The entire corrupted gap is surgically removed and replaced using **Cubic Hermite Interpolation** anchored by the uncorrupted boundaries. This prevents the derivative discontinuities (clicks) caused by simple linear interpolation.
 
-## 5. Frequency-Dependent Protection Shelf
-
-To safeguard low-end bass slam and high-end transient "shimmer", the suppression gain scaling is modified based on frequency-dependent weights:
-
-$$\hat{G}(k, l) = 1 - (1 - G(k, l)) \cdot W_{freq}(k) \cdot W_{band}(k, l) \cdot W_{strength}$$
-
-### Frequency Shelf $W_{freq}(k)$
-- **Bass Protection ($f < 200\text{Hz}$):** $W_{freq} = 0.3$ (Protects kick drums and bass lines).
-- **Core Crackle Band ($2\text{kHz} - 8\text{kHz}$):** $W_{freq} = 1.5$ (Focuses maximum suppression on wear surface noise).
-- **Upper Hiss Band ($8\text{kHz} - 12\text{kHz}$):** $W_{freq} = 0.6$ (Protects vocal sibilance).
-- **Air Protection ($f > 12\text{kHz}$):** $W_{freq} = 0.15$ (Protects cymbal shimmer and extreme high detail).
-
-### Dynamic Band Weight $W_{band}(k, l)$
-The high frequencies ($f > 4\text{kHz}$) are weighted dynamically by the TKEO Crackle Intensity Index (CII):
-$$W_{band}(k, l) = 1.5 + \text{CII}(l) \cdot 1.0$$
-This increases suppression from $1.5\text{x}$ to $2.5\text{x}$ as crackle intensity spikes.
+The density of repaired samples is tracked as the **Crackle Intensity Index (CII)**, which dynamically scales up the high-frequency MMSE suppression strength during severe vinyl wear.
 
 ---
 
-## 6. Spectral Flux Transient Protection
+## 5. Dynamic Silence Gating & Envelope Tracking
 
-To prevent the suppression algorithm from clipping sudden musical onsets (e.g., drum hits), Spectral Flux is tracked:
-$$SF(l) = \sum_{k=0}^{M-1} \max\left( |Y(k, l)| - |Y(k, l-1)|, 0 \right)$$
-$$\mu_{SF}(l) = 0.95 \cdot \mu_{SF}(l-1) + 0.05 \cdot SF(l)$$
+To aggressively eliminate groove hiss between tracks, a fast-attack, slow-release RMS envelope dynamically modulates the restoration strength.
 
-If $SF(l) > 2.0 \cdot \mu_{SF}(l)$ and $SF(l) > 0.01$, a transient onset is detected. The system sets a **transient hold counter** of 4 frames. During these frames, the subtraction strength is attenuated by $60\%$ (scaled by $0.4$) to let the musical attack pass completely unaffected.
+### `env_rms` Envelope Tracker
+
+The incoming block RMS is tracked with an asymmetric attack/release filter:
+
+- **Attack:** Instantaneous (captures transients to prevent gate clipping)
+- **Release:** Exponential decay ($\approx 100\text{ms}$)
+This prevents the gate from violently tracking zero-crossings (amplitude modulation) during low-frequency waveforms.
+
+### Downward Expansion Gate
+
+If `env_rms` falls below a dynamically tracked minimum noise floor threshold, a `gate_factor` smoothly interpolates from $0.0 \to 1.0$. This factor drives the baseline frequency suppression weights to maximum, silencing inter-track hiss.
+
+---
+
+## 6. Frequency Shelf Weighting
+
+The MMSE suppression alpha is weighted by frequency-dependent shelving filters to protect bass warmth and treble air:
+
+$$\alpha(k) = S_{user} \cdot W_{band}(k) \cdot W_{freq}(k)$$
+
+### Band Weight ($W_{band}$)
+
+Discrete three‑band split scaled by CII:
+
+| Band | Range | Weight |
+|---|---|---|
+| Sub‑bass | < 500 Hz | $0.2$ |
+| Midrange | 500 Hz – 4 kHz | $0.7$ |
+| High‑frequency | > 4 kHz | $1.5 + 0.2 \cdot \text{CII}$ (on transient blocks) or $1.5 + 1.0 \cdot \text{CII}$ (steady‑state) |
+
+*H4 (2026‑06‑27):* on musical‑transient blocks (detected by spectral flux), only 20% of the rolling CII feeds the high‑freq boost — preventing treble dulling from TKEO firing on hi‑hats/picks.
+
+### Frequency Weight ($W_{freq}$)
+
+Continuous with silence‑gate interpolation:
+
+| Band | Range | Weight |
+|---|---|---|
+| Bass | < 200 Hz | $0.3$ |
+| Midrange | 200 Hz – 2 kHz | $1.0$ |
+| Crackle (primary) | 2 kHz – 8 kHz | $1.5$ |
+| Upper treble | 8 kHz – 12 kHz | $0.6$ |
+| Air shimmer | > 12 kHz | $0.15$ |
+
+When the silence gate is active ($\text{gate} \to 1.0$), all weights interpolate toward $1.0$ to fully mute residual hiss:
+$$W_{freq}(k) = W_{base}(k) \cdot (1 - g) + 1.0 \cdot g$$
+
+### Transient Protection (H13, 2026‑06‑28)
+
+When spectral flux detects a musical transient, MMSE suppression strength is multiply by $0.0$ (complete bypass) on the transient frame and the following 2 blocks (~5.3 ms). This prevents transient‑onset smearing (A_pres min improved from 0.777 to 0.838). Residual smear (~16%) is from OLA windowing — a hard ceiling for $N=1024$ block‑based FFT.
+
+*Implementation note:* the code uses discrete `if/else` bands rather than continuous `smooth_step` interpolation. The discrete bands are simpler and produce no measurable phase artifacts at 50% overlap.
+
+---
+
+## 7. Data‑Driven Tuning (2026‑06‑26 to 2026‑06‑28)
+
+Real‑world vinyl captures across four records (clean, voice, damaged, near‑new) plus a synthetic harness revealed that the V2.0 default parameters were overly aggressive. Six corrections were applied and verified:
+
+### H2 — TKEO Half‑Sensitivity Curve (L001)
+
+The click detection threshold was rescaled from a linear ramp to a half‑sensitivity curve:
+$$\text{threshold}_{click} = 12.0 \cdot (1.0 - 0.5 \cdot s_{click}), \quad \text{min} = 0.5$$
+$$\text{threshold}_{crackle} = 5.0 \cdot (1.0 - 0.5 \cdot s_{crackle}), \quad \text{min} = 0.2$$
+This prevents the 100% setting from triggering on musical transients (threshold $6.0$ instead of $0.12$).
+**Synthetic A/B:** B_tilt −1.928→−1.483 (guard FAIL→PASS).
+
+### H3 — Crest Factor Guard (L003)
+
+If the TKEO repair reduces the crest factor of a high‑crest block ($>7.0$) by more than 30%, the repair is dampened by blending 40% toward the block mean ($0.4 \cdot \text{mean} + 0.6 \cdot \text{sample}$). This preserves musical punch on damaged vinyl.
+**Synthetic A/B:** A_pres min 0.453→0.488.
+
+### H4 — CII Dampening on Transients
+
+On musical‑transient blocks (spectral flux $>2\times$ mean), only 20% of the rolling Crackle Intensity Index feeds the high‑freq MMSE boost. Prevents treble dulling when TKEO fires on hi‑hats/picks.
+**Synthetic A/B:** B_tilt −1.483→−1.233.
+
+### H5 — MCRA Noise Tracker Hard Freeze
+
+Changed $\alpha_{d,\text{slow}}$ from $0.996$ to $1.0$, completely freezing the noise estimate when music is present. Prevents long sustained notes from being slowly absorbed into the noise floor.
+**Synthetic A/B:** all metrics flat (latent improvement; matters on real vinyl with long inter‑track silence).
+
+### H12 — Faster DD Transient Tracking
+
+Lowered $\alpha_{dd}$ from $0.98$ to $0.92$, reducing the DD tracker rise time from ~133 ms to ~32 ms (4× faster). Transients are no longer smeared by slow‑decay suppression.
+**Synthetic A/B:** B_tilt −1.557→−1.111 (PASS), O_sup 14.8%→13.8%.
+
+### H13 — Kill MMSE on Transient Frames
+
+When spectral flux detects a musical onset, MMSE suppression strength is multiplied by $0.0$ (complete bypass) for the transient frame plus 2 hold blocks. This prevents transient‑onset smearing.
+**Synthetic A/B:** A_pres min 0.777→0.838 (+0.061), B_tilt −1.111→−0.845.
+
+### Ephraim‑Malah Gain Floor (L002 — Falsified)
+
+The minimum gain floor was lowered from $0.001$ to $0.00001$ in `apply_settings.py`, but H1 synthetic ablation proved it **has zero effect** at any restoration level. The effective floor = `noise_val * floor_val` only bites in digital silence; on music + clicks, the MMSE gain + alpha dominate. The clamp is inert — left as a latent consistency fix.
+
+### Killed Hypotheses
+
+- **H1**: floor clamp removal — inert (reverted).
+- **H6**: dilation wider — regresses musicality.
+- **H7**: click‑frame MMSE attenuation — catches clicks but eats 30% music.
+- **H8/H9/H10**: per‑bin click suppression — O_sup regresses, R_click flat.
+- **H11**: lower TKEO thresholds — B_tilt regresses, R_click flat.
+- **H14**: TKEO onset gate — redundant with H13.

@@ -1,6 +1,6 @@
 [package]
 name = "svnr"
-version = "0.1.0"
+version = "2.2.1"
 edition = "2024"
 description = "Real-time vinyl surface noise reduction LADSPA plugin for Groove DSP — spectral noise reduction, MCRA floor tracking, TKEO crackle scaling, and transient onset protection"
 authors = ["Sinuhe Tellez <dubyte@gmail.com>"]
@@ -10,9 +10,16 @@ repository = "https://github.com/dubyte/groovedsp"
 
 [lib]
 name = "svnr"
-crate-type = ["cdylib"]
+# ponytail: rlib added so the offline examples/tests can link the crate as Rust;
+# the shipped artifact is still the cdylib (libsvnr.so), unchanged.
+crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 directories = "6.0.0"
 libc = "0.2"
 rustfft = "6.2"
+rtrb = "0.3"
+
+[dev-dependencies]
+# ponytail: offline-only regression harness (review-loop §6). Never linked into the shipped cdylib.
+hound = "3.5"

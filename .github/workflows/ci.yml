@@ -2,9 +2,9 @@ name: Groove DSP CI
 
 on:
   push:
-    branches: [ main, feature/** ]
+    branches: [main]
   pull_request:
-    branches: [ main ]
+    branches: [main]
 
 jobs:
   rust-ci:
@@ -44,8 +44,8 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v6
         with:
-          python-version: '3.11'
-          cache: 'pip'
+          python-version: "3.11"
+          cache: "pip"
 
       - name: Install Dependencies
         run: |
@@ -63,33 +63,54 @@ jobs:
           python -m py_compile backend/*.py backend/app/*.py
 
   packaging-ci:
-    name: Package Build Validation
+    name: Package Build & Release
     runs-on: ubuntu-latest
     needs: [rust-ci, python-ci]
+    permissions:
+      contents: write
     steps:
       - name: Checkout Code
         uses: actions/checkout@v5
+
+      - name: Install Cross-Compilation Toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: stable
+          targets: aarch64-unknown-linux-gnu
 
       - name: Rust Cache
         uses: swatinem/rust-cache@v2
         with:
           workspaces: plugins/svnr
 
-      - name: Validate Debian Package Build
+      - name: Build Debian Package
         run: |
-          # The runner is ubuntu-latest, which has dpkg-deb installed.
-          # We can build and verify the package generation process.
+          # The runner is ubuntu-latest. We cross-compile to aarch64 inside the script.
           chmod +x package_deb.sh
           ./package_deb.sh
 
       - name: Upload Debian Package Artifact
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v4
         with:
           name: groovedsp-debian-package
           path: groovedsp.deb
           retention-days: 7
+
+      - name: ARM64 Binary Smoke Test
+        run: |
+          sudo apt-get install -y qemu-user-static binutils-aarch64-linux-gnu
+          echo "Verifying ELF class and machine..."
+          aarch64-linux-gnu-readelf -h plugins/svnr/target/aarch64-unknown-linux-gnu/release/libsvnr.so | grep -E "Class:|Machine:"
+          echo "Verifying LADSPA symbol export..."
+          aarch64-linux-gnu-objdump -T plugins/svnr/target/aarch64-unknown-linux-gnu/release/libsvnr.so | grep ladspa_descriptor
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/')
+        with:
+          files: groovedsp.deb
