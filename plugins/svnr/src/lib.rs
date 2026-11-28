@@ -268,7 +268,7 @@ impl McraState {
         }
 
         // IMCRA Two-Pass SPP Computation
-        let mut p_rough = vec![0.0; BINS];
+        let mut p_rough = [0.0_f32; BINS];
         for i in 0..BINS {
             let p_min = self.min_buf_a[i].min(self.min_buf_b[i]).max(1e-15);
             let power = magnitudes[i] * magnitudes[i];
@@ -290,7 +290,7 @@ impl McraState {
         }
 
         // Frequency smoothing of rough SPP -> refined SPP
-        let mut p_refined = vec![0.0; BINS];
+        let mut p_refined = [0.0_f32; BINS];
         for i in 0..BINS {
             let mut sum = p_rough[i];
             let mut count = 1.0;
@@ -414,19 +414,6 @@ fn apply_tkeo_repair(
 
     repaired.fill(false);
 
-    // H3: L003 crest-factor guard — capture pre-repair crest for the guard check.
-    // If the block had a strong transient (crest > 7) that the repair crushed
-    // > 30%, we dampen by blending toward the block mean, preserving musical
-    // punch. AGENTS.md: "crest factor guard mixing at 0.4".
-    let pre_sq: f32 = block.iter().map(|x| x * x).sum();
-    let pre_rms = (pre_sq / HOP_SIZE as f32).sqrt();
-    let pre_peak = block.iter().fold(0.0f32, |m, &x| m.max(x.abs()));
-    let crest_before = if pre_rms > 1e-10 {
-        pre_peak / pre_rms
-    } else {
-        1.0
-    };
-
     let mut hpf = [0.0; HOP_SIZE];
     for n in 1..HOP_SIZE {
         hpf[n] = block[n] - block[n - 1];
@@ -526,26 +513,8 @@ fn apply_tkeo_repair(
             n += 1;
         }
     }
-
-    // H3: L003 crest-factor guard — if the repair crushed a high-crest
-    // block (>7.0) by more than 30%, blend 40% back toward the block mean
-    // to preserve musical punch. No effect on clean passages (crest <= 7).
-    if crest_before > 7.0 {
-        let sq: f32 = block.iter().map(|x| x * x).sum();
-        let after_rms = (sq / HOP_SIZE as f32).sqrt();
-        let after_peak = block.iter().fold(0.0f32, |m, &x| m.max(x.abs()));
-        let crest_after = if after_rms > 1e-10 {
-            after_peak / after_rms
-        } else {
-            1.0
-        };
-        if crest_after < crest_before * 0.7 {
-            let mean = block.iter().sum::<f32>() / HOP_SIZE as f32;
-            for x in block.iter_mut() {
-                *x = 0.4 * mean + 0.6 * *x;
-            }
-        }
-    }
+    // Former H3 crest-factor guard (`0.4*mean + 0.6*x`) removed: on zero-mean
+    // audio it left crest unchanged and attenuated repaired 512-sample blocks by 4.4 dB.
 }
 
 // ============================================================================
@@ -678,7 +647,7 @@ impl ChannelState {
             prev_clean_mag: vec![0.0; BINS],
             transient_hold: 0,
             flux_mean: 0.01,
-            delay_line: vec![0.0; HOP_SIZE + lookahead_samples],
+            delay_line: vec![0.0; 2 * HOP_SIZE + lookahead_samples],
             delay_ptr: 0,
             lookahead_delay: vec![0.0; lookahead_samples],
             lookahead_ptr: 0,
@@ -1664,9 +1633,9 @@ pub extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong)
             plugin.left.delay_line[plugin.left.delay_ptr] = val_l;
             plugin.right.delay_line[plugin.right.delay_ptr] = val_r;
             plugin.left.delay_ptr =
-                (plugin.left.delay_ptr + 1) % (HOP_SIZE + plugin.lookahead_samples);
+                (plugin.left.delay_ptr + 1) % (2 * HOP_SIZE + plugin.lookahead_samples);
             plugin.right.delay_ptr =
-                (plugin.right.delay_ptr + 1) % (HOP_SIZE + plugin.lookahead_samples);
+                (plugin.right.delay_ptr + 1) % (2 * HOP_SIZE + plugin.lookahead_samples);
 
             plugin.left.lookahead_delay[plugin.left.lookahead_ptr] = val_l;
             plugin.right.lookahead_delay[plugin.right.lookahead_ptr] = val_r;
@@ -1899,9 +1868,9 @@ pub extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong)
             plugin.left.delay_line[plugin.left.delay_ptr] = val_l;
             plugin.right.delay_line[plugin.right.delay_ptr] = val_r;
             plugin.left.delay_ptr =
-                (plugin.left.delay_ptr + 1) % (HOP_SIZE + plugin.lookahead_samples);
+                (plugin.left.delay_ptr + 1) % (2 * HOP_SIZE + plugin.lookahead_samples);
             plugin.right.delay_ptr =
-                (plugin.right.delay_ptr + 1) % (HOP_SIZE + plugin.lookahead_samples);
+                (plugin.right.delay_ptr + 1) % (2 * HOP_SIZE + plugin.lookahead_samples);
         }
     }
 
