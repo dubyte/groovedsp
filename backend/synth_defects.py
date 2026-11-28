@@ -24,8 +24,8 @@ import numpy as np
 
 SR = 48000
 LEAD_IN_S = 3.0
-# W shapes the colored hiss: one-pole high-pass emphasis approximates groove hiss.
-HISS_LEVEL_DB = -42.0
+# RMS level (dBFS) of shaped surface hiss (high-pass +6 dB/oct emphasis above ~1 kHz).
+HISS_LEVEL_DB = -48.0
 
 
 def load_ref(path):
@@ -47,15 +47,16 @@ def load_ref(path):
 
 
 def colored_hiss(n, sr, level_db, rng):
-    white = rng.standard_normal(n).astype(np.float32)
-    # one-pole high-pass emphasis (y[n] = 0.05*x[n] + 0.95*y[n-1]) ≈ +6dB/oct tilt
-    y = np.zeros(n, dtype=np.float32)
-    a = 0.05
-    for i in range(1, n):
-        y[i] = a * white[i] + (1 - a) * y[i - 1]
+    from scipy.signal import lfilter
+
+    white = rng.standard_normal(n).astype(np.float64)
+    # First-order high-pass shelf H(z) = (1 - 0.95 z^-1) / (1 - 0.50 z^-1):
+    # -20 dB at DC, ~+5 dB/oct upward tilt across 500 Hz - 8 kHz, flat air band.
+    y = lfilter([1.0, -0.95], [1.0, -0.50], white).astype(np.float32)
     y -= y.mean()
-    y = y / (np.max(np.abs(y)) + 1e-12)
-    return y * 10.0 ** (level_db / 20.0)
+    # Normalize by RMS (not peak) so lead-in and music hiss share identical PSD regardless of length.
+    rms = float(np.sqrt(np.mean(y**2)) + 1e-12)
+    return (y / rms) * (10.0 ** (level_db / 20.0))
 
 
 def main():
@@ -95,6 +96,14 @@ def main():
     hiss = np.stack([colored_hiss(need, SR, HISS_LEVEL_DB, rng) for _ in range(ch)])
 
     synth_music = music + hiss
+    # Carve inter-track pauses (hiss-only) BEFORE injecting clicks/pops/scratches
+    # so defects outside pauses are never silently overwritten while still listed in gt.
+    pauses = [[int(0.30 * need), int(0.33 * need)], [int(0.66 * need), int(0.69 * need)]]
+    pause_mask = np.zeros(need, dtype=bool)
+    for ps, pe in pauses:
+        synth_music[:, ps:pe] = hiss[:, ps:pe]
+        pause_mask[max(0, ps - 512) : min(need, pe + 512)] = True
+
     defects = []
     clicks = []
 
@@ -104,8 +113,9 @@ def main():
     # flat spectra invisible to MMSE. Decaying exponential envelope adds
     # spectral structure that MMSE+MCRA should recognize as suppressible.
     n_clicks = 60
-    # keep clicks away from the very start/end of the music region
-    idx_pool = rng.choice(need - 2000, size=n_clicks, replace=False) + 1000
+    # keep clicks away from the very start/end of the music region and outside pauses
+    valid_click_idx = np.flatnonzero(~pause_mask[1000 : need - 1000]) + 1000
+    idx_pool = rng.choice(valid_click_idx, size=n_clicks, replace=False)
     buckets = [("loud", -3.0), ("med", -9.0), ("quiet", -18.0), ("faint", -27.0)]
     for j, ci in enumerate(idx_pool):
         bname, db = buckets[j % len(buckets)]
@@ -164,17 +174,13 @@ def main():
             }
         )
 
-    # --- background drift: ±1 dB slow gain wander ---
+    # --- background drift: ±1 dB slow gain wander (applied outside hiss-only pauses) ---
     drift_n = need
     drift_phase = rng.uniform(0, 2 * np.pi)
     drift = 1.0 + 0.12 * np.sin(2 * np.pi * (np.arange(drift_n) / SR) * 0.05 + drift_phase)
     synth_music = synth_music * drift.astype(np.float32)
-
-    # --- explicit inter-track pauses (hiss-only) for H_gate / M_noise ---
-    pauses = []
-    for ps, pe in [(int(0.30 * need), int(0.33 * need)), (int(0.66 * need), int(0.69 * need))]:
+    for ps, pe in pauses:
         synth_music[:, ps:pe] = hiss[:, ps:pe]
-        pauses.append([ps, pe])
 
     # --- transient onsets from the reference itself (for A_pres) ---
     ref_mono = music.mean(axis=0)

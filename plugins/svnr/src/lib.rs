@@ -46,7 +46,7 @@ const FINGERPRINT_VERSION: u32 = 2;
 // At 48kHz and 512-sample hop size, 1 frame ≈ 10.67ms.
 // Plugin version — embedded in LADSPA label for runtime identification.
 // Bump when verified changes are deployed. Matches Cargo.toml major.minor.
-const VERSION: &str = "2.2.1";
+const VERSION: &str = "2.2.2";
 // ============================================================================
 const MCRA_HALF_WINDOW: usize = 47;
 
@@ -268,7 +268,7 @@ impl McraState {
         }
 
         // IMCRA Two-Pass SPP Computation
-        let mut p_rough = vec![0.0; BINS];
+        let mut p_rough = [0.0_f32; BINS];
         for i in 0..BINS {
             let p_min = self.min_buf_a[i].min(self.min_buf_b[i]).max(1e-15);
             let power = magnitudes[i] * magnitudes[i];
@@ -290,7 +290,7 @@ impl McraState {
         }
 
         // Frequency smoothing of rough SPP -> refined SPP
-        let mut p_refined = vec![0.0; BINS];
+        let mut p_refined = [0.0_f32; BINS];
         for i in 0..BINS {
             let mut sum = p_rough[i];
             let mut count = 1.0;
@@ -354,9 +354,12 @@ fn apply_bin_gain(
     let signal_sq = mag * mag;
     let mut gamma = signal_sq / noise_sq;
 
-    // Noise Masking Threshold: bypass suppression for bins where signal
-    // dominates noise by >20dB — these bins need no cleaning.
-    if noise_sq < signal_sq * 0.01 {
+    let prev_clean_sq = *prev_clean_mag * *prev_clean_mag;
+
+    // Noise Masking Threshold: bypass suppression for bins where established clean
+    // signal (prev_clean_sq, not raw instantaneous power) dominates noise by >20dB,
+    // so 1-frame click residuals in quiet bins cannot inflate gamma and escape MMSE.
+    if noise_sq < prev_clean_sq * 0.01 && noise_sq < signal_sq * 0.01 {
         let ratio = noise_sq / (signal_sq * 0.01);
         gamma = gamma.max(1000.0 * (1.0 - ratio));
     }
@@ -368,7 +371,6 @@ fn apply_bin_gain(
     // ~12 frames (32ms) — 4× faster. Risk: slightly noisier noise estimate.
     // Predicted: A_pres min↑; guard O_sup, M_noise, B_tilt.
     let alpha_dd = 0.92;
-    let prev_clean_sq = *prev_clean_mag * *prev_clean_mag;
     let xi = alpha_dd * (prev_clean_sq / noise_sq) + (1.0 - alpha_dd) * (gamma - 1.0).max(0.0);
 
     let em_gain_raw = ephraim_malah_gain(xi, gamma);
@@ -414,19 +416,6 @@ fn apply_tkeo_repair(
 
     repaired.fill(false);
 
-    // H3: L003 crest-factor guard — capture pre-repair crest for the guard check.
-    // If the block had a strong transient (crest > 7) that the repair crushed
-    // > 30%, we dampen by blending toward the block mean, preserving musical
-    // punch. AGENTS.md: "crest factor guard mixing at 0.4".
-    let pre_sq: f32 = block.iter().map(|x| x * x).sum();
-    let pre_rms = (pre_sq / HOP_SIZE as f32).sqrt();
-    let pre_peak = block.iter().fold(0.0f32, |m, &x| m.max(x.abs()));
-    let crest_before = if pre_rms > 1e-10 {
-        pre_peak / pre_rms
-    } else {
-        1.0
-    };
-
     let mut hpf = [0.0; HOP_SIZE];
     for n in 1..HOP_SIZE {
         hpf[n] = block[n] - block[n - 1];
@@ -443,18 +432,18 @@ fn apply_tkeo_repair(
     }
     current_variance /= HOP_SIZE as f32;
 
-    repaired.fill(false);
+    let raw = *block;
 
-    // Pass 1: Detect clicks
+    // Pass 1: Detect clicks; read from `raw` so the 3-point crackle median is non-recursive.
     for n in 1..HOP_SIZE - 1 {
         let tkeo_val = tkeo[n].abs();
 
         if tkeo_val > click_threshold * current_variance && tkeo_val > 1e-5_f32 {
             repaired[n] = true;
         } else if tkeo_val > crackle_threshold * current_variance && tkeo_val > 1e-6_f32 {
-            let a = block[n - 1];
-            let b = block[n];
-            let c = block[n + 1];
+            let a = raw[n - 1];
+            let b = raw[n];
+            let c = raw[n + 1];
             let min = a.min(b).min(c);
             let max = a.max(b).max(c);
             block[n] = a + b + c - min - max;
@@ -505,6 +494,10 @@ fn apply_tkeo_repair(
             };
 
             let gap_len = (end - start + 2) as f32;
+            let tan_scale = gap_len.min(4.0);
+            let env_bound = 2.0 * val_start.abs().max(val_end.abs());
+            let tan0 = (m0 * tan_scale).clamp(-env_bound, env_bound);
+            let tan1 = (m1 * tan_scale).clamp(-env_bound, env_bound);
 
             for i in start..=end {
                 let t = (i - start + 1) as f32 / gap_len;
@@ -518,34 +511,15 @@ fn apply_tkeo_repair(
                 let h11 = t3 - t2;
 
                 // Interpolate
-                block[i] =
-                    h00 * val_start + h10 * m0 * gap_len + h01 * val_end + h11 * m1 * gap_len;
+                block[i] = h00 * val_start + h10 * tan0 + h01 * val_end + h11 * tan1;
             }
             n = end + 1;
         } else {
             n += 1;
         }
     }
-
-    // H3: L003 crest-factor guard — if the repair crushed a high-crest
-    // block (>7.0) by more than 30%, blend 40% back toward the block mean
-    // to preserve musical punch. No effect on clean passages (crest <= 7).
-    if crest_before > 7.0 {
-        let sq: f32 = block.iter().map(|x| x * x).sum();
-        let after_rms = (sq / HOP_SIZE as f32).sqrt();
-        let after_peak = block.iter().fold(0.0f32, |m, &x| m.max(x.abs()));
-        let crest_after = if after_rms > 1e-10 {
-            after_peak / after_rms
-        } else {
-            1.0
-        };
-        if crest_after < crest_before * 0.7 {
-            let mean = block.iter().sum::<f32>() / HOP_SIZE as f32;
-            for x in block.iter_mut() {
-                *x = 0.4 * mean + 0.6 * *x;
-            }
-        }
-    }
+    // Former H3 crest-factor guard (`0.4*mean + 0.6*x`) removed: on zero-mean
+    // audio it left crest unchanged and attenuated repaired 512-sample blocks by 4.4 dB.
 }
 
 // ============================================================================
@@ -678,7 +652,7 @@ impl ChannelState {
             prev_clean_mag: vec![0.0; BINS],
             transient_hold: 0,
             flux_mean: 0.01,
-            delay_line: vec![0.0; HOP_SIZE + lookahead_samples],
+            delay_line: vec![0.0; 2 * HOP_SIZE + lookahead_samples],
             delay_ptr: 0,
             lookahead_delay: vec![0.0; lookahead_samples],
             lookahead_ptr: 0,
@@ -688,6 +662,15 @@ impl ChannelState {
             mag: vec![0.0; BINS],
             repaired: vec![false; HOP_SIZE],
         }
+    }
+
+    fn reset_streaming(&mut self) {
+        self.input_fifo.fill(0.0);
+        self.output_accum.fill(0.0);
+        self.fifo_fill = 0;
+        self.prev_magnitude.fill(0.0);
+        self.prev_clean_mag.fill(0.0);
+        self.transient_hold = 0;
     }
 }
 
@@ -734,6 +717,13 @@ impl SampleBuffer {
     #[inline]
     fn len(&self) -> usize {
         self.count
+    }
+
+    #[inline]
+    fn clear(&mut self) {
+        self.read = 0;
+        self.write = 0;
+        self.count = 0;
     }
 
     #[inline]
@@ -808,7 +798,8 @@ struct SvnrPlugin {
     fft_forward: Arc<dyn rustfft::Fft<f32>>,
     fft_inverse: Arc<dyn rustfft::Fft<f32>>,
 
-    status_write_counter: usize,
+    status_timer: f32,
+    was_bypassed: bool,
 
     // Ring buffers to decouple host callback size from HOP_SIZE
     in_buf_l: SampleBuffer,
@@ -915,8 +906,8 @@ static PORT_RANGE_HINTS: [LADSPA_PortRangeHint; 12] = [
         hint_descriptor: LADSPA_HINT_BOUNDED_BELOW
             | LADSPA_HINT_BOUNDED_ABOVE
             | LADSPA_HINT_DEFAULT_0,
-        lower_bound: -6.0,
-        upper_bound: 6.0,
+        lower_bound: -12.0,
+        upper_bound: 12.0,
     },
     LADSPA_PortRangeHint {
         hint_descriptor: LADSPA_HINT_BOUNDED_BELOW
@@ -1127,7 +1118,8 @@ pub extern "C" fn instantiate_svnr(
         env_rms: 0.0,
         fft_forward,
         fft_inverse,
-        status_write_counter: 0,
+        status_timer: 0.0,
+        was_bypassed: false,
         in_buf_l: SampleBuffer::new(FFT_SIZE * 2),
         in_buf_r: SampleBuffer::new(FFT_SIZE * 2),
         out_buf_l: SampleBuffer::new(FFT_SIZE * 2),
@@ -1241,13 +1233,14 @@ fn process_stereo(
         plugin.right.flux_mean = 0.95 * plugin.right.flux_mean + 0.05 * flux_r;
 
         let is_transient_l = flux_l > 2.0 * plugin.left.flux_mean && flux_l > 0.01;
-        if is_transient_l && plugin.left.transient_hold == 0 {
-            plugin.left.transient_hold = 2; // hold attenuation drop for 2 blocks (~21ms)
-        }
-
         let is_transient_r = flux_r > 2.0 * plugin.right.flux_mean && flux_r > 0.01;
-        if is_transient_r && plugin.right.transient_hold == 0 {
-            plugin.right.transient_hold = 2;
+        if is_transient_l || is_transient_r {
+            if plugin.left.transient_hold == 0 {
+                plugin.left.transient_hold = 2;
+            }
+            if plugin.right.transient_hold == 0 {
+                plugin.right.transient_hold = 2;
+            }
         }
 
         // 4. Update the MCRA dynamic tracker
@@ -1512,7 +1505,16 @@ pub extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong)
         plugin.silence_timer = 0.0;
         plugin.signal_timer = 0.0;
         plugin.settle_timer = 0.0;
+        if !plugin.was_bypassed {
+            plugin.in_buf_l.clear();
+            plugin.in_buf_r.clear();
+            plugin.out_buf_l.clear();
+            plugin.out_buf_r.clear();
+            plugin.left.reset_streaming();
+            plugin.right.reset_streaming();
+        }
     }
+    plugin.was_bypassed = bypass;
 
     // Calculate RMS of incoming block to drive auto-calibration trigger
     let mut rms_sum = 0.0;
@@ -1541,11 +1543,14 @@ pub extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong)
             }) as f64)) as f32)
         .sqrt();
 
-    // Fast attack, slow release RMS envelope (approx 100ms release)
+    let block_duration = (sample_count as f32) / (plugin.sample_rate as f32);
+
+    // Fast attack, block-size-independent ~150ms exponential release RMS envelope
     if block_rms > plugin.env_rms {
         plugin.env_rms = block_rms;
     } else {
-        plugin.env_rms = plugin.env_rms * 0.95 + block_rms * 0.05;
+        let release_coeff = (-block_duration / 0.15).exp();
+        plugin.env_rms = plugin.env_rms * release_coeff + block_rms * (1.0 - release_coeff);
     }
     let env_rms = plugin.env_rms;
 
@@ -1554,7 +1559,6 @@ pub extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong)
     // 2. Arms auto-calibration.
     // 3. When needle lands (signal RMS jumps), waits 0.6s for landing thump to settle.
     // 4. Triggers *port_learn = 1.0 (noise profiling).
-    let block_duration = (sample_count as f32) / (plugin.sample_rate as f32);
     let silence_threshold = 0.0015;
     let signal_threshold = 0.003;
 
@@ -1664,9 +1668,9 @@ pub extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong)
             plugin.left.delay_line[plugin.left.delay_ptr] = val_l;
             plugin.right.delay_line[plugin.right.delay_ptr] = val_r;
             plugin.left.delay_ptr =
-                (plugin.left.delay_ptr + 1) % (HOP_SIZE + plugin.lookahead_samples);
+                (plugin.left.delay_ptr + 1) % (2 * HOP_SIZE + plugin.lookahead_samples);
             plugin.right.delay_ptr =
-                (plugin.right.delay_ptr + 1) % (HOP_SIZE + plugin.lookahead_samples);
+                (plugin.right.delay_ptr + 1) % (2 * HOP_SIZE + plugin.lookahead_samples);
 
             plugin.left.lookahead_delay[plugin.left.lookahead_ptr] = val_l;
             plugin.right.lookahead_delay[plugin.right.lookahead_ptr] = val_r;
@@ -1743,10 +1747,8 @@ pub extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong)
                 in_block_r[i] = delayed_r;
             }
 
-            if transient_detected_l {
+            if transient_detected_l || transient_detected_r {
                 plugin.left.transient_hold = 2;
-            }
-            if transient_detected_r {
                 plugin.right.transient_hold = 2;
             }
 
@@ -1899,13 +1901,13 @@ pub extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong)
             plugin.left.delay_line[plugin.left.delay_ptr] = val_l;
             plugin.right.delay_line[plugin.right.delay_ptr] = val_r;
             plugin.left.delay_ptr =
-                (plugin.left.delay_ptr + 1) % (HOP_SIZE + plugin.lookahead_samples);
+                (plugin.left.delay_ptr + 1) % (2 * HOP_SIZE + plugin.lookahead_samples);
             plugin.right.delay_ptr =
-                (plugin.right.delay_ptr + 1) % (HOP_SIZE + plugin.lookahead_samples);
+                (plugin.right.delay_ptr + 1) % (2 * HOP_SIZE + plugin.lookahead_samples);
         }
     }
 
-    let gain_db = unsafe { *plugin.port_gain };
+    let gain_db = unsafe { (*plugin.port_gain).clamp(-12.0, 12.0) };
     let linear_gain = 10.0_f32.powf(gain_db / 20.0);
     if (linear_gain - 1.0).abs() > 0.001 {
         for i in 0..sample_count_usize {
@@ -1914,11 +1916,10 @@ pub extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong)
         }
     }
 
-    // Write real-time status details every ~1s
-    plugin.status_write_counter += 1;
-    let frames_per_sec = (plugin.sample_rate as f32 / HOP_SIZE as f32).round() as usize;
-    if plugin.status_write_counter >= frames_per_sec {
-        plugin.status_write_counter = 0;
+    // Write real-time status details every ~1s (independent of host block size)
+    plugin.status_timer += block_duration;
+    if plugin.status_timer >= 1.0 {
+        plugin.status_timer -= 1.0;
         let cii = (plugin.left.tkeo.cii.max(plugin.right.tkeo.cii) * 100.0) as u32;
         plugin.shared.cii.store(cii, Ordering::Release);
         let mcra_active = plugin.left.mcra.initialized && plugin.right.mcra.initialized;
@@ -1960,7 +1961,7 @@ pub extern "C" fn ladspa_descriptor(index: libc::c_ulong) -> *const LADSPA_Descr
         unique_id: 1989,
         label: c"svnr".as_ptr(),
         properties: LADSPA_PROPERTY_REALTIME,
-        name: c"Surface Vinyl Noise Reduction (SVNR) v2.2.1".as_ptr(),
+        name: c"Surface Vinyl Noise Reduction (SVNR) v2.2.2".as_ptr(),
         maker: c"Groove DSP Team".as_ptr(),
         copyright: c"Copyright (c) 2026, GPLv3".as_ptr(),
         port_count: 12,

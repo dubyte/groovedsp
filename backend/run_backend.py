@@ -159,6 +159,8 @@ def main():
                             with open(tmp_config_path, "w") as f:
                                 json.dump(config, f, indent=4)
                             os.replace(tmp_config_path, CONFIG_PATH)
+                            if config.get("current_mode") == "pass-through":
+                                host.set_parameter_value(0, 0, 1.0)
                             print("[STATUS] SVNR learning completed. Reset svnr_learn in config.json.")
                 except Exception:
                     pass
