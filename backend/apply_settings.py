@@ -85,8 +85,15 @@ def apply_jack_routing(mode):
         "jack_disconnect 'SVNR:Output Right' system:playback_2",
     ]
     if mode == "pass-through":
+        # Keep capture -> SVNR:Input connected so Learn Noise / auto-calibration
+        # receives real ADC audio instead of zeros during pass-through mode.
         commands.extend(
-            ["jack_connect system:capture_1 system:playback_1", "jack_connect system:capture_2 system:playback_2"]
+            [
+                "jack_connect system:capture_1 system:playback_1",
+                "jack_connect system:capture_2 system:playback_2",
+                "jack_connect system:capture_1 'SVNR:Input Left'",
+                "jack_connect system:capture_2 'SVNR:Input Right'",
+            ]
         )
     else:
         commands.extend(
@@ -168,6 +175,17 @@ def apply_osc_settings(config):
     svnr_crackle = float(config.get("svnr_crackle", level_pct))
     svnr_gain = float(config.get("svnr_gain", 0.0))
     svnr_adapt = float(config.get("svnr_adapt", 0.5))
+
+    profile = config.get("restoration_profile", "full_restore")
+    if profile == "gentle_clean":
+        svnr_strength_scaled *= 0.6
+        svnr_click *= 0.6
+        svnr_crackle *= 0.6
+    elif profile == "click_only":
+        svnr_strength_scaled = 0.0
+    elif profile == "noise_only":
+        svnr_click = 0.0
+        svnr_crackle = 0.0
 
     print(
         f"Sending SVNR settings: Bypass={effective_svnr_bypass}, Learn={svnr_learn}, Strength={svnr_strength_scaled:.2f}, Floor={svnr_floor}, Click={svnr_click}, Crackle={svnr_crackle}, Gain={svnr_gain}, Adapt={svnr_adapt}"
