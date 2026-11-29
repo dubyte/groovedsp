@@ -1334,7 +1334,7 @@ static PORT_RANGE_HINTS: [LADSPA_PortRangeHint; 12] = [
     LADSPA_PortRangeHint {
         hint_descriptor: LADSPA_HINT_BOUNDED_BELOW
             | LADSPA_HINT_BOUNDED_ABOVE
-            | LADSPA_HINT_DEFAULT_MIDDLE,
+            | LADSPA_HINT_DEFAULT_LOW,
         lower_bound: 0.0,
         upper_bound: 1.0,
     },
