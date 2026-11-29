@@ -61,6 +61,7 @@ const MCRA_ALPHA_D_SLOW: f32 = 1.0; // Freeze tracking when music is detected
 // G_LSA(xi, gamma) = (xi / (1 + xi)) * exp(0.5 * E1(v)),  v = xi*gamma/(1+xi)
 // ============================================================================
 #[inline]
+#[allow(clippy::approx_constant)]
 fn exp_int_e1(v: f32) -> f32 {
     if v <= 1e-6 {
         -v.max(1e-12).ln() - 0.577_215_66
