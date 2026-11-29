@@ -105,12 +105,14 @@ def r_click(out, inp, ref, gt, music_off, lag):
 
         ref_span = ref_seg[RING_CLICK : RING_CLICK + span_len]
         err_in_span = in_seg[RING_CLICK : RING_CLICK + span_len] - g_in * ref_span
+        err_in_ring = in_ring - g_in * ref_ring
         err_out_span = out_seg[RING_CLICK : RING_CLICK + span_len] - g_out * ref_span
-        err_out_ring = out_ring - g_out * ref_ring
 
         e_in = float(np.mean(err_in_span**2)) + 1e-15
         e_out = float(np.mean(err_out_span**2)) + 1e-15
-        e_ring = float(np.mean(err_out_ring**2)) + 1e-15
+        # Fixed physical reference floor (input groove hiss ring) so algorithms that also
+        # clean surrounding hiss/music are not penalized by a shrinking denominator.
+        e_ring = float(np.mean(err_in_ring**2)) + 1e-15
 
         prom_db = 10.0 * np.log10(e_out / e_ring)
         att_db = 10.0 * np.log10(e_in / e_out)

@@ -70,7 +70,7 @@ fn main() {
     let click = *ovr.get("click").unwrap_or(&lvl);
     let crackle = *ovr.get("crackle").unwrap_or(&lvl);
     let gain = *ovr.get("gain").unwrap_or(&0.0);
-    let adapt = *ovr.get("adapt").unwrap_or(&0.5);
+    let adapt = *ovr.get("adapt").unwrap_or(&0.35);
     let bypass = *ovr.get("bypass").unwrap_or(&0.0);
     let learn = *ovr.get("learn").unwrap_or(&0.0);
 

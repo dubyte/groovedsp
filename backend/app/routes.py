@@ -53,7 +53,7 @@ def read_config():
         "svnr_click": 0.55,
         "svnr_crackle": 0.45,
         "svnr_gain": 0.0,
-        "svnr_adapt": 0.5,
+        "svnr_adapt": 0.35,
         "pga_gain_db": -12.0,
     }
 
@@ -234,7 +234,7 @@ def index():
         "svnr_click": config.get("svnr_click", 0.5),
         "svnr_crackle": config.get("svnr_crackle", 0.5),
         "svnr_gain": config.get("svnr_gain", 0.0),
-        "svnr_adapt": config.get("svnr_adapt", 0.5),
+        "svnr_adapt": config.get("svnr_adapt", 0.35),
         "cii": live["cii"],
         "mcra_active": live["mcra_active"],
         "is_learning_live": live["is_learning_live"],
@@ -435,7 +435,7 @@ def reset_defaults():
         "svnr_click": 0.55,
         "svnr_crackle": 0.45,
         "svnr_gain": 0.0,
-        "svnr_adapt": 0.5,
+        "svnr_adapt": 0.35,
         "pga_gain_db": -12.0,
     }
     write_config(DEFAULT_CONFIG)
@@ -479,7 +479,7 @@ def status():
             "svnr_click": config.get("svnr_click", 0.5),
             "svnr_crackle": config.get("svnr_crackle", 0.5),
             "svnr_gain": config.get("svnr_gain", 0.0),
-            "svnr_adapt": config.get("svnr_adapt", 0.5),
+            "svnr_adapt": config.get("svnr_adapt", 0.35),
             "cii": live["cii"],
             "mcra_active": live["mcra_active"],
             "is_learning_live": live["is_learning_live"],

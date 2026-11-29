@@ -174,7 +174,7 @@ def apply_osc_settings(config):
     svnr_click = float(config.get("svnr_click", level_pct))
     svnr_crackle = float(config.get("svnr_crackle", level_pct))
     svnr_gain = float(config.get("svnr_gain", 0.0))
-    svnr_adapt = float(config.get("svnr_adapt", 0.5))
+    svnr_adapt = float(config.get("svnr_adapt", 0.35))
 
     profile = config.get("restoration_profile", "full_restore")
     if profile == "gentle_clean":
