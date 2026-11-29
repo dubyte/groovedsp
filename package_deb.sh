@@ -102,7 +102,7 @@ cp systemd/groovedsp.service.d/realtime.conf "$STAGE_DIR/etc/systemd/system/groo
 echo "=== Step 5: Generating Debian Control File ==="
 cat << 'EOF' > "$STAGE_DIR/DEBIAN/control"
 Package: groovedsp
-Version: 2.3.0
+Version: 2.3.1
 Section: sound
 Priority: optional
 Maintainer: Sinuhe Tellez <dubyte@gmail.com>
@@ -151,7 +151,7 @@ systemctl enable --now groovedsp-web.service
 
 echo ""
 echo "=========================================================="
-echo " Groove DSP 2.3.0 successfully installed!"
+echo " Groove DSP 2.3.1 successfully installed!"
 echo "=========================================================="
 echo "The audio pipeline and web dashboard services have been"
 echo "enabled and started automatically."
