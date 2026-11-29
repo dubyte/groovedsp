@@ -39,83 +39,676 @@ const SVNR_ADAPT: usize = 11;
 const FFT_SIZE: usize = 1024;
 const HOP_SIZE: usize = 512;
 const BINS: usize = FFT_SIZE / 2 + 1; // 513 frequency bins (DC to Nyquist)
-const FINGERPRINT_VERSION: u32 = 2;
+const FINGERPRINT_VERSION: u32 = 3;
+const INV_SQRT2: f32 = std::f32::consts::FRAC_1_SQRT_2;
 
 // ============================================================================
 // MCRA (Minima Controlled Recursive Averaging) Constants
 // At 48kHz and 512-sample hop size, 1 frame ≈ 10.67ms.
 // Plugin version — embedded in LADSPA label for runtime identification.
 // Bump when verified changes are deployed. Matches Cargo.toml major.minor.
-const VERSION: &str = "2.2.2";
+const VERSION: &str = "2.3.0";
 // ============================================================================
-const MCRA_HALF_WINDOW: usize = 47;
+const MCRA_HALF_WINDOW: usize = 188;
 
 // Static sqrt-Hann COLA window — computed once, shared across all plugin instances.
 static WINDOW: OnceLock<Vec<f32>> = OnceLock::new();
 const MCRA_ALPHA_S: f32 = 0.92; // Power spectrum recursive smoothing factor
-const MCRA_DELTA: f32 = 2.5; // Signal presence decision threshold (ratio)
-const MCRA_ALPHA_D_SLOW: f32 = 1.0; // FREEZE tracking (alpha = 1.0) when music is detected
-const MCRA_ALPHA_D_FAST: f32 = 0.85; // Faster tracker update speed when silent/noise-only
-
-const V_MAX: f32 = 20.0;
-const LUT_STEPS: usize = 200;
-
-// Precalculated Look-Up Table (LUT) for the confluent hypergeometric function factor
-// M(a; b; v) used in Ephraim-Malah gain calculation to avoid expensive math per bin.
-const M_V_LUT: [f32; 201] = [
-    1.000000, 1.049385, 1.097581, 1.144644, 1.190627, 1.235582, 1.279556, 1.322592, 1.364734,
-    1.406022, 1.446491, 1.486179, 1.525117, 1.563338, 1.600871, 1.637745, 1.673985, 1.709618,
-    1.744666, 1.779153, 1.813100, 1.846527, 1.879453, 1.911897, 1.943876, 1.975406, 2.006503,
-    2.037183, 2.067459, 2.097344, 2.126853, 2.155996, 2.184785, 2.213233, 2.241349, 2.269143,
-    2.296626, 2.323806, 2.350692, 2.377294, 2.403619, 2.429674, 2.455468, 2.481008, 2.506300,
-    2.531350, 2.556167, 2.580754, 2.605119, 2.629266, 2.653202, 2.676931, 2.700458, 2.723789,
-    2.746928, 2.769879, 2.792646, 2.815234, 2.837647, 2.859889, 2.881963, 2.903873, 2.925622,
-    2.947214, 2.968653, 2.989940, 3.011080, 3.032075, 3.052928, 3.073642, 3.094219, 3.114663,
-    3.134975, 3.155159, 3.175215, 3.195148, 3.214959, 3.234650, 3.254223, 3.273680, 3.293024,
-    3.312256, 3.331378, 3.350393, 3.369301, 3.388104, 3.406805, 3.425404, 3.443905, 3.462307,
-    3.480612, 3.498823, 3.516940, 3.534965, 3.552899, 3.570744, 3.588501, 3.606170, 3.623755,
-    3.641255, 3.658672, 3.676006, 3.693260, 3.710435, 3.727530, 3.744548, 3.761490, 3.778356,
-    3.795147, 3.811865, 3.828510, 3.845084, 3.861586, 3.878019, 3.894383, 3.910679, 3.926907,
-    3.943069, 3.959166, 3.975197, 3.991164, 4.007068, 4.022909, 4.038689, 4.054407, 4.070065,
-    4.085663, 4.101202, 4.116682, 4.132105, 4.147470, 4.162779, 4.178032, 4.193230, 4.208373,
-    4.223462, 4.238498, 4.253480, 4.268410, 4.283289, 4.298115, 4.312891, 4.327617, 4.342293,
-    4.356920, 4.371498, 4.386027, 4.400509, 4.414943, 4.429331, 4.443671, 4.457966, 4.472216,
-    4.486420, 4.500579, 4.514695, 4.528766, 4.542794, 4.556778, 4.570720, 4.584620, 4.598478,
-    4.612294, 4.626069, 4.639804, 4.653498, 4.667151, 4.680765, 4.694340, 4.707875, 4.721372,
-    4.734831, 4.748251, 4.761634, 4.774979, 4.788287, 4.801558, 4.814793, 4.827991, 4.841154,
-    4.854281, 4.867372, 4.880429, 4.893451, 4.906438, 4.919391, 4.932310, 4.945195, 4.958047,
-    4.970866, 4.983652, 4.996405, 5.009126, 5.021814, 5.034471, 5.047096, 5.059690, 5.072252,
-    5.084783, 5.097284, 5.109754,
-];
+const MCRA_ALPHA_D_SLOW: f32 = 1.0; // Freeze tracking when music is detected
 
 // ============================================================================
-// DSP Algorithms: Ephraim-Malah MMSE-STSA Gain Computation
-// Maps the input a priori SNR (xi) and a posteriori SNR (gamma) to the
-// optimal spectral suppression gain using the confluent hypergeometric lookup.
+// Ephraim-Malah (1985) MMSE Log-Spectral Amplitude (LSA) & OM-LSA Helpers
+// G_LSA(xi, gamma) = (xi / (1 + xi)) * exp(0.5 * E1(v)),  v = xi*gamma/(1+xi)
 // ============================================================================
-fn ephraim_malah_gain(xi: f32, gamma: f32) -> f32 {
-    let v = (xi / (1.0 + xi)) * gamma;
-    let m_v = if v <= 1e-5 {
-        1.0
-    } else if v >= V_MAX {
-        2.0 * (v / std::f32::consts::PI).sqrt()
+#[inline]
+fn exp_int_e1(v: f32) -> f32 {
+    if v <= 1e-6 {
+        -v.max(1e-12).ln() - 0.577_215_66
+    } else if v <= 1.0 {
+        -v.ln() - 0.577_215_66
+            + v * (0.999_991_93
+                + v * (-0.249_910_55 + v * (0.055_199_68 + v * (-0.009_760_04 + 0.001_078_57 * v))))
+    } else if v < 20.0 {
+        let num = (((v + 8.573_328_7) * v + 18.059_017) * v + 8.634_760_9) * v + 0.267_773_7;
+        let den = ((((v + 9.573_322_3) * v + 25.632_956) * v + 21.099_653) * v + 3.958_496_9) * v;
+        (-v).exp() * (num / den.max(1e-12))
     } else {
-        let idx_f = v * (LUT_STEPS as f32) / V_MAX;
-        let idx = idx_f.floor() as usize;
-        if idx >= LUT_STEPS {
-            M_V_LUT[LUT_STEPS]
-        } else {
-            let frac = idx_f - (idx as f32);
-            M_V_LUT[idx] * (1.0 - frac) + M_V_LUT[idx + 1] * frac
-        }
-    };
+        0.0
+    }
+}
 
-    if gamma < 1e-6 {
+#[inline]
+fn mmse_lsa_gain(xi: f32, gamma: f32) -> f32 {
+    if xi <= 1e-9 || gamma <= 1e-9 {
         return 0.0;
     }
-    let sqrt_pi_2 = 0.886226925_f32;
-    let g = sqrt_pi_2 * v.sqrt() / gamma * m_v;
-    g.clamp(0.0, 1.0)
+    let a = xi / (1.0 + xi);
+    let v = a * gamma;
+    if v <= 1e-5 {
+        // Exact analytical asymptotic limit as v -> 0+: exp(-EulerGamma / 2) * sqrt(a / gamma)
+        return (0.749_306_05 * (a / gamma).sqrt()).clamp(0.0, 1.0);
+    }
+    let e1 = exp_int_e1(v);
+    (a * (0.5 * e1).exp()).clamp(0.0, 1.0)
+}
+
+#[inline]
+fn smooth_freq_weight(freq_hz: f32, eff_cii: f32, gate_factor: f32) -> f32 {
+    let base = if freq_hz <= 150.0 {
+        0.35
+    } else if freq_hz < 800.0 {
+        let t = (freq_hz - 150.0) / (800.0 - 150.0);
+        0.35 + 0.65 * (0.5 - 0.5 * (std::f32::consts::PI * t).cos())
+    } else if freq_hz <= 10_000.0 {
+        1.0 + 0.15 * eff_cii
+    } else if freq_hz < 16_000.0 {
+        let t = (freq_hz - 10_000.0) / (16_000.0 - 10_000.0);
+        let top = 1.0 + 0.15 * eff_cii;
+        top + (0.70 - top) * (0.5 - 0.5 * (std::f32::consts::PI * t).cos())
+    } else {
+        0.70
+    };
+    base * (1.0 - gate_factor) + gate_factor
+}
+
+// ============================================================================
+// Rolling Autoregressive AR(24) Click Detection & Banded-Cholesky LSAR Repair
+// Godsill & Rayner (1998), Digital Audio Restoration, Ch. 5; Janssen et al. (1986).
+// ============================================================================
+const AR_ORDER: usize = 24;
+const AR_PRE: usize = 256;
+const AR_MAX_POST: usize = 256;
+const AR_MAX_WIN: usize = AR_PRE + HOP_SIZE + AR_MAX_POST;
+const LSAR_MAX_GAP: usize = 128;
+
+struct ArDeclicker {
+    hist: [f32; AR_PRE],
+    initialized: bool,
+}
+
+impl ArDeclicker {
+    fn new() -> Self {
+        Self {
+            hist: [0.0; AR_PRE],
+            initialized: false,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.hist.fill(0.0);
+        self.initialized = false;
+    }
+}
+
+/// Levinson-Durbin recursion for AR(AR_ORDER) error filter `a[0..=AR_ORDER]` (`a[0] = 1.0`).
+/// Reflection coefficients are strictly bounded (`|k_m| <= 0.999`) for guaranteed stability.
+#[inline]
+fn levinson_durbin(r: &[f64; AR_ORDER + 1]) -> [f32; AR_ORDER + 1] {
+    let mut a_out = [0.0_f32; AR_ORDER + 1];
+    a_out[0] = 1.0;
+    if r[0] <= 1e-18 {
+        return a_out;
+    }
+    let mut a = [0.0_f64; AR_ORDER + 1];
+    let mut a_prev = [0.0_f64; AR_ORDER + 1];
+    a[0] = 1.0;
+    let mut err = r[0];
+
+    for m in 1..=AR_ORDER {
+        let mut num = r[m];
+        for j in 1..m {
+            num += a[j] * r[m - j];
+        }
+        let k = (-num / err.max(1e-18)).clamp(-0.9995, 0.9995);
+        a_prev[..m].copy_from_slice(&a[..m]);
+        a[m] = k;
+        for j in 1..m {
+            a[j] = a_prev[j] + k * a_prev[m - j];
+        }
+        err *= (1.0 - k * k).max(1e-9);
+    }
+    for j in 1..=AR_ORDER {
+        a_out[j] = a[j] as f32;
+    }
+    a_out
+}
+
+/// Fits Hann-windowed AR(AR_ORDER) predictor via Levinson-Durbin.
+/// When `clip_outliers` is true (Pass 1), extreme pops (>6x median sub-block RMS) are softly
+/// bounded before windowing; in Pass 2 (`clip_outliers = false`), the declicked signal is fit unclipped.
+#[inline]
+fn fit_hann_ar(work: &[f32], win_len: usize, clip_outliers: bool) -> [f32; AR_ORDER + 1] {
+    let clip = if clip_outliers {
+        const SUB: usize = 32;
+        let n_sub = (win_len / SUB).min(32);
+        let mut sorted = [0.0_f32; 32];
+        for b in 0..n_sub {
+            let base = b * SUB;
+            let mut sq = 0.0_f32;
+            for k in 0..SUB {
+                let v = work[base + k];
+                sq += v * v;
+            }
+            sorted[b] = (sq / SUB as f32).sqrt();
+        }
+        for i in 1..n_sub {
+            let key = sorted[i];
+            let mut j = i;
+            while j > 0 && sorted[j - 1] > key {
+                sorted[j] = sorted[j - 1];
+                j -= 1;
+            }
+            sorted[j] = key;
+        }
+        let med_rms = if n_sub > 0 { sorted[n_sub / 2] } else { 0.0 };
+        (6.0 * med_rms).max(1e-3)
+    } else {
+        1e6
+    };
+
+    let mut xw = [0.0_f32; AR_MAX_WIN];
+    let inv_n = 1.0 / (win_len.saturating_sub(1).max(1) as f32);
+    for n in 0..win_len {
+        let w = 0.5 * (1.0 - (2.0 * std::f32::consts::PI * (n as f32) * inv_n).cos());
+        xw[n] = work[n].clamp(-clip, clip) * w;
+    }
+    let mut r = [0.0_f64; AR_ORDER + 1];
+    for lag in 0..=AR_ORDER {
+        let mut sum = 0.0_f64;
+        for n in lag..win_len {
+            sum += (xw[n] as f64) * (xw[n - lag] as f64);
+        }
+        r[lag] = sum;
+    }
+    if r[0] <= 1e-18 {
+        let mut a = [0.0_f32; AR_ORDER + 1];
+        a[0] = 1.0;
+        return a;
+    }
+    r[0] = r[0] * 1.00005 + 1e-15;
+    levinson_durbin(&r)
+}
+
+/// Banded symmetric positive-definite LDL^T solver for Least-Squares AR (LSAR)
+/// gap interpolation over `work[start ..= end]`.
+#[inline]
+fn lsar_interpolate_gap(
+    work: &mut [f32],
+    win_len: usize,
+    start: usize,
+    end: usize,
+    a: &[f32; AR_ORDER + 1],
+) {
+    if end < start || start < AR_ORDER || end + AR_ORDER >= win_len {
+        return;
+    }
+    let m = end - start + 1;
+    if m > LSAR_MAX_GAP {
+        let mut fwd = [0.0_f32; HOP_SIZE + AR_MAX_POST];
+        let mut bwd = [0.0_f32; HOP_SIZE + AR_MAX_POST];
+        for i in 0..m {
+            let idx = start + i;
+            let mut pf = 0.0_f32;
+            for j in 1..=AR_ORDER {
+                let v = if idx - j >= start {
+                    fwd[idx - j - start]
+                } else {
+                    work[idx - j]
+                };
+                pf -= a[j] * v;
+            }
+            fwd[i] = pf * 0.992;
+        }
+        for i_rev in 0..m {
+            let i = m - 1 - i_rev;
+            let idx = start + i;
+            let mut pb = 0.0_f32;
+            for j in 1..=AR_ORDER {
+                let v = if idx + j <= end {
+                    bwd[idx + j - start]
+                } else {
+                    work[idx + j]
+                };
+                pb -= a[j] * v;
+            }
+            bwd[i] = pb * 0.992;
+        }
+        for i in 0..m {
+            let t = (i + 1) as f32 / (m + 1) as f32;
+            let w = 0.5 - 0.5 * (std::f32::consts::PI * t).cos();
+            work[start + i] = (1.0 - w) * fwd[i] + w * bwd[i];
+        }
+        return;
+    }
+
+    let mut b = [0.0_f32; AR_ORDER + 1];
+    for d in 0..=AR_ORDER {
+        let mut s = 0.0_f32;
+        for j in 0..=(AR_ORDER - d) {
+            s += a[j] * a[j + d];
+        }
+        b[d] = s;
+    }
+    b[0] = b[0] * 1.0002 + 1e-9;
+
+    let mut rhs = [0.0_f32; LSAR_MAX_GAP];
+    for i in 0..m {
+        let pos = start + i;
+        let mut ci = 0.0_f32;
+        for d in 1..=AR_ORDER {
+            let left_idx = pos - d;
+            if left_idx < start {
+                ci += b[d] * work[left_idx];
+            }
+            let right_idx = pos + d;
+            if right_idx > end {
+                ci += b[d] * work[right_idx];
+            }
+        }
+        rhs[i] = -ci;
+    }
+
+    let mut l_band = [[0.0_f32; AR_ORDER + 1]; LSAR_MAX_GAP];
+    let mut d_diag = [0.0_f32; LSAR_MAX_GAP];
+    for i in 0..m {
+        let j_min = i.saturating_sub(AR_ORDER);
+        for j in j_min..i {
+            let mut sum = b[i - j];
+            let p_min = i.saturating_sub(AR_ORDER);
+            for p in p_min..j {
+                sum -= l_band[i][i - p] * d_diag[p] * l_band[j][j - p];
+            }
+            l_band[i][i - j] = sum / d_diag[j].max(1e-12);
+        }
+        let mut diag = b[0];
+        for j in j_min..i {
+            let lij = l_band[i][i - j];
+            diag -= lij * lij * d_diag[j];
+        }
+        d_diag[i] = diag.max(1e-9);
+    }
+
+    for i in 0..m {
+        let j_min = i.saturating_sub(AR_ORDER);
+        let mut sum = rhs[i];
+        for j in j_min..i {
+            sum -= l_band[i][i - j] * rhs[j];
+        }
+        rhs[i] = sum;
+    }
+    for i in 0..m {
+        rhs[i] /= d_diag[i];
+    }
+    for i_rev in 0..m {
+        let i = m - 1 - i_rev;
+        let k_max = AR_ORDER.min(m - 1 - i);
+        let mut sum = rhs[i];
+        for k in 1..=k_max {
+            sum -= l_band[i + k][k] * rhs[i + k];
+        }
+        rhs[i] = sum;
+        work[start + i] = sum;
+    }
+}
+
+#[inline]
+fn compute_ar_residuals_and_scale(
+    work: &[f32; AR_MAX_WIN],
+    win_len: usize,
+    a: &[f32; AR_ORDER + 1],
+    ef: &mut [f32; AR_MAX_WIN],
+    eb: &mut [f32; AR_MAX_WIN],
+    local_sig: &mut [f32; 32],
+) {
+    ef.fill(0.0);
+    eb.fill(0.0);
+    for n in AR_ORDER..win_len {
+        let mut s = work[n];
+        for j in 1..=AR_ORDER {
+            s += a[j] * work[n - j];
+        }
+        ef[n] = s;
+    }
+    for n in 0..(win_len - AR_ORDER) {
+        let mut s = work[n];
+        for j in 1..=AR_ORDER {
+            s += a[j] * work[n + j];
+        }
+        eb[n] = s;
+    }
+
+    const SUB: usize = 32;
+    let n_sub = (win_len / SUB).min(32);
+    let mut sub_ef = [1e-6_f32; 32];
+    for b in 0..n_sub {
+        let base = b * SUB;
+        let mut sq = 0.0_f32;
+        let mut cnt = 0.0_f32;
+        for k in 0..SUB {
+            let idx = base + k;
+            if idx >= AR_ORDER {
+                sq += ef[idx] * ef[idx];
+                cnt += 1.0;
+            }
+        }
+        sub_ef[b] = if cnt > 0.0 {
+            (sq / cnt).sqrt().max(1e-6)
+        } else {
+            1e-6
+        };
+    }
+    for b in 0..n_sub {
+        let lo = b.saturating_sub(3);
+        let hi = (b + 3).min(n_sub - 1);
+        let mut nbr = [0.0_f32; 7];
+        let mut len = 0usize;
+        for idx in lo..=hi {
+            nbr[len] = sub_ef[idx];
+            len += 1;
+        }
+        for i in 1..len {
+            let key = nbr[i];
+            let mut j = i;
+            while j > 0 && nbr[j - 1] > key {
+                nbr[j] = nbr[j - 1];
+                j -= 1;
+            }
+            nbr[j] = key;
+        }
+        // True median (`len / 2`) of 7 local 32-sample sub-blocks:
+        // - Step musical onsets elevate 4/7 sub-blocks -> median tracks onset immediately (0 false triggers!)
+        // - Vinyl clicks/pops span 1-2/7 sub-blocks -> median rejects click completely (0 self-masking!)
+        local_sig[b] = nbr[len / 2];
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+fn repair_channel_with_cue(
+    work: &mut [f32; AR_MAX_WIN],
+    win_len: usize,
+    a_init: &[f32; AR_ORDER + 1],
+    ef: &[f32; AR_MAX_WIN],
+    eb: &[f32; AR_MAX_WIN],
+    local_sig: &[f32; 32],
+    side_cue: Option<&[bool; AR_MAX_WIN]>,
+    click_k: f32,
+    cued_floor_k: f32,
+    mask_out: &mut [bool; AR_MAX_WIN],
+) -> bool {
+    const SUB: usize = 32;
+    let n_sub = (win_len / SUB).min(32);
+    let max_end_limit = win_len - AR_ORDER - 2;
+    mask_out.fill(false);
+
+    if click_k >= 1e9 {
+        return false;
+    }
+
+    // Compute local waveform RMS per 32-sample sub-block so quiet passages (< -29 dBFS)
+    // can safely detect faint unmasked clicks while loud passages protect musical transients!
+    let mut sub_x = [0.0_f32; 32];
+    for b in 0..n_sub {
+        let base = b * SUB;
+        let mut sq = 0.0_f32;
+        for k in 0..SUB {
+            let v = work[base + k];
+            sq += v * v;
+        }
+        sub_x[b] = (sq / SUB as f32).sqrt();
+    }
+
+    let mut any_click = false;
+    let mut n = AR_PRE;
+    while n < AR_PRE + HOP_SIZE {
+        let b_idx = (n / SUB).min(n_sub - 1);
+        let sig = local_sig[b_idx];
+        // Neighborhood clean waveform RMS (median of 5 sub-blocks so click itself doesn't inflate it)
+        let mut x_nbr = [0.0_f32; 5];
+        let mut x_len = 0usize;
+        for kb in b_idx.saturating_sub(2)..=(b_idx + 2).min(n_sub - 1) {
+            x_nbr[x_len] = sub_x[kb];
+            x_len += 1;
+        }
+        for ii in 1..x_len {
+            let key = x_nbr[ii];
+            let mut jj = ii;
+            while jj > 0 && x_nbr[jj - 1] > key {
+                x_nbr[jj] = x_nbr[jj - 1];
+                jj -= 1;
+            }
+            x_nbr[jj] = key;
+        }
+        let quiet_passage = x_nbr[x_len / 2] < 0.035;
+
+        let cued = side_cue.is_some_and(|c| c[n]);
+        let mut eff_k = if cued {
+            (click_k * 0.80).max(cued_floor_k)
+        } else {
+            click_k
+        };
+        if quiet_passage {
+            eff_k = (eff_k * 0.65).max(3.3);
+        }
+        let e_abs = ef[n].abs();
+        let triggered = e_abs > eff_k * sig && e_abs > 1.2e-4;
+
+        if triggered {
+            // Optimal MMSE splice horizon: a cantilever click `A * exp(-k/tau)` drops below the
+            // LSAR prediction error floor `sig` at `k* = tau * ln(A / sig)`. Replacing samples
+            // beyond `k*` on moderate clicks would discard clean music more accurate than AR prediction!
+            let snr_ratio = (e_abs / sig.max(1e-7)).max(1.5);
+            let opt_tail = ((3.8 * snr_ratio.ln()).round() as usize).clamp(4, 18);
+            let pre_pad = if opt_tail >= 10 { 2 } else { 1 };
+            let s_idx = n.saturating_sub(pre_pad).max(AR_ORDER);
+
+            let min_tail = (n + opt_tail).min(max_end_limit);
+            let scan_max = (n + 96).min(max_end_limit);
+            let mut e_idx = min_tail;
+            for m in (n + 1)..=scan_max {
+                let sig_m = local_sig[(m / SUB).min(n_sub - 1)];
+                if eb[m].abs() > 5.0 * sig_m && eb[m].abs() > 2.0e-4 {
+                    e_idx = (m + 2).max(e_idx);
+                } else if m > e_idx + 6 {
+                    break;
+                }
+            }
+            e_idx = e_idx.min(max_end_limit);
+            for k in s_idx..=e_idx {
+                mask_out[k] = true;
+            }
+            any_click = true;
+            n = e_idx + 1;
+        } else {
+            n += 1;
+        }
+    }
+
+    if any_click {
+        let mut prev_end: Option<usize> = None;
+        for idx in AR_ORDER..=max_end_limit {
+            if mask_out[idx] {
+                if let Some(pe) = prev_end {
+                    if idx > pe && idx - pe <= 9 {
+                        for fill in (pe + 1)..idx {
+                            mask_out[fill] = true;
+                        }
+                    }
+                }
+                prev_end = Some(idx);
+            }
+        }
+
+        let mut spans = [(0usize, 0usize); 64];
+        let mut n_spans = 0usize;
+        let mut idx = AR_ORDER;
+        while idx <= max_end_limit {
+            if mask_out[idx] {
+                let s = idx;
+                while idx <= max_end_limit && mask_out[idx] {
+                    idx += 1;
+                }
+                let e = idx - 1;
+                lsar_interpolate_gap(work, win_len, s, e, a_init);
+                if n_spans < spans.len() {
+                    spans[n_spans] = (s, e);
+                    n_spans += 1;
+                }
+            } else {
+                idx += 1;
+            }
+        }
+
+        // Pass 2: refit unclipped Hann AR(24) on the declicked waveform and re-solve LSAR!
+        let a_refined = fit_hann_ar(work, win_len, false);
+        for &(s, e) in &spans[..n_spans] {
+            lsar_interpolate_gap(work, win_len, s, e, &a_refined);
+        }
+    }
+
+    any_click
+}
+
+fn apply_ms_ar_lsar_repair(
+    declick_m: &mut ArDeclicker,
+    declick_s: &mut ArDeclicker,
+    block_m: &mut [f32; HOP_SIZE],
+    block_s: &mut [f32; HOP_SIZE],
+    lookahead_m: &mut [f32],
+    lookahead_s: &mut [f32],
+    lookahead_ptr_m: usize,
+    lookahead_ptr_s: usize,
+    repaired_m: &mut [bool],
+    repaired_s: &mut [bool],
+    click_sense: f32,
+    crackle_sense: f32,
+) {
+    repaired_m.fill(false);
+    repaired_s.fill(false);
+    let post_len = lookahead_m.len().min(lookahead_s.len()).min(AR_MAX_POST);
+
+    if !declick_m.initialized {
+        declick_m
+            .hist
+            .copy_from_slice(&block_m[HOP_SIZE - AR_PRE..HOP_SIZE]);
+        declick_m.initialized = true;
+    }
+    if !declick_s.initialized {
+        declick_s
+            .hist
+            .copy_from_slice(&block_s[HOP_SIZE - AR_PRE..HOP_SIZE]);
+        declick_s.initialized = true;
+    }
+
+    if click_sense <= 0.0 && crackle_sense <= 0.0 {
+        declick_m
+            .hist
+            .copy_from_slice(&block_m[HOP_SIZE - AR_PRE..HOP_SIZE]);
+        declick_s
+            .hist
+            .copy_from_slice(&block_s[HOP_SIZE - AR_PRE..HOP_SIZE]);
+        return;
+    }
+
+    let win_len = AR_PRE + HOP_SIZE + post_len;
+    let mut work_m = [0.0_f32; AR_MAX_WIN];
+    let mut work_s = [0.0_f32; AR_MAX_WIN];
+    work_m[..AR_PRE].copy_from_slice(&declick_m.hist);
+    work_m[AR_PRE..AR_PRE + HOP_SIZE].copy_from_slice(block_m);
+    work_s[..AR_PRE].copy_from_slice(&declick_s.hist);
+    work_s[AR_PRE..AR_PRE + HOP_SIZE].copy_from_slice(block_s);
+
+    let ring_len_m = lookahead_m.len();
+    let ring_len_s = lookahead_s.len();
+    for i in 0..post_len {
+        work_m[AR_PRE + HOP_SIZE + i] = lookahead_m[(lookahead_ptr_m + i) % ring_len_m];
+        work_s[AR_PRE + HOP_SIZE + i] = lookahead_s[(lookahead_ptr_s + i) % ring_len_s];
+    }
+
+    // Mid threshold stays strictly above the clean musical onset ceiling (5.05x median_sig),
+    // guaranteeing 0/64 musical onset false-positives (`A_pres >= 0.90` across all levels!),
+    // while Side (`L - R`, vertical groove motion) uses a lower threshold to catch asymmetric
+    // wall clicks and crackle where centered vocals/drums cancel out!
+    let drive = (0.75 * click_sense + 0.25 * crackle_sense).clamp(0.0, 1.0);
+    let active = click_sense > 0.0 || crackle_sense > 0.0;
+    let click_k_m = if active {
+        5.75 - 0.70 * drive // 5.40 at l50, 5.21 at l77, 5.05 at l100 (all >= clean-onset max!)
+    } else {
+        1e10
+    };
+    let click_k_s = if active {
+        4.8 - 1.6 * drive // 4.00 at l50, 3.57 at l77, 3.20 at l100
+    } else {
+        1e10
+    };
+
+    // 1. Side channel (`L - R`) first: vertical groove modulation
+    let a_s = fit_hann_ar(&work_s, win_len, true);
+    let mut ef_s = [0.0_f32; AR_MAX_WIN];
+    let mut eb_s = [0.0_f32; AR_MAX_WIN];
+    let mut sig_s = [1e-6_f32; 32];
+    compute_ar_residuals_and_scale(&work_s, win_len, &a_s, &mut ef_s, &mut eb_s, &mut sig_s);
+    let mut mask_s = [false; AR_MAX_WIN];
+    let any_s = repair_channel_with_cue(
+        &mut work_s,
+        win_len,
+        &a_s,
+        &ef_s,
+        &eb_s,
+        &sig_s,
+        None,
+        click_k_s,
+        click_k_s,
+        &mut mask_s,
+    );
+
+    // 2. Mid channel (`L + R`), cued by Side click detections (bounded >= 5.15 to spare music)
+    let a_m = fit_hann_ar(&work_m, win_len, true);
+    let mut ef_m = [0.0_f32; AR_MAX_WIN];
+    let mut eb_m = [0.0_f32; AR_MAX_WIN];
+    let mut sig_m = [1e-6_f32; 32];
+    compute_ar_residuals_and_scale(&work_m, win_len, &a_m, &mut ef_m, &mut eb_m, &mut sig_m);
+    let mut mask_m = [false; AR_MAX_WIN];
+    let any_m = repair_channel_with_cue(
+        &mut work_m,
+        win_len,
+        &a_m,
+        &ef_m,
+        &eb_m,
+        &sig_m,
+        if any_s { Some(&mask_s) } else { None },
+        click_k_m,
+        5.15,
+        &mut mask_m,
+    );
+
+    block_m.copy_from_slice(&work_m[AR_PRE..AR_PRE + HOP_SIZE]);
+    block_s.copy_from_slice(&work_s[AR_PRE..AR_PRE + HOP_SIZE]);
+    for i in 0..HOP_SIZE {
+        repaired_m[i] = mask_m[AR_PRE + i];
+        repaired_s[i] = mask_s[AR_PRE + i];
+    }
+    if post_len > 0 {
+        if any_m {
+            for i in 0..post_len {
+                if mask_m[AR_PRE + HOP_SIZE + i] {
+                    lookahead_m[(lookahead_ptr_m + i) % ring_len_m] = work_m[AR_PRE + HOP_SIZE + i];
+                }
+            }
+        }
+        if any_s {
+            for i in 0..post_len {
+                if mask_s[AR_PRE + HOP_SIZE + i] {
+                    lookahead_s[(lookahead_ptr_s + i) % ring_len_s] = work_s[AR_PRE + HOP_SIZE + i];
+                }
+            }
+        }
+    }
+    declick_m
+        .hist
+        .copy_from_slice(&block_m[HOP_SIZE - AR_PRE..HOP_SIZE]);
+    declick_s
+        .hist
+        .copy_from_slice(&block_s[HOP_SIZE - AR_PRE..HOP_SIZE]);
 }
 
 // ============================================================================
@@ -203,6 +796,8 @@ struct McraState {
     initialized: bool,
     xi_rough_prev: Vec<f32>,
     p_smooth_prev: Vec<f32>,
+    seed_power: Vec<f32>,
+    has_seed: bool,
 }
 
 impl McraState {
@@ -216,6 +811,8 @@ impl McraState {
             initialized: false,
             xi_rough_prev: vec![0.0; BINS],
             p_smooth_prev: vec![0.0; BINS],
+            seed_power: vec![0.0; BINS],
+            has_seed: false,
         }
     }
 
@@ -223,18 +820,20 @@ impl McraState {
     fn seed_from_profile(&mut self, noise_profile: &[f32]) {
         let bias = 4.0 / std::f32::consts::PI; // Rayleigh moment correction, ≈1.273
         for i in 0..BINS {
-            let power = noise_profile[i] * noise_profile[i];
-            self.noise_est[i] = power.max(1e-15) * bias;
-            self.p_smooth[i] = power.max(1e-15) * bias;
-            self.min_buf_a[i] = power.max(1e-15) * bias;
-            self.min_buf_b[i] = power.max(1e-15) * bias;
+            let p = (noise_profile[i] * noise_profile[i]).max(1e-15) * bias;
+            self.noise_est[i] = p;
+            self.p_smooth[i] = p;
+            self.min_buf_a[i] = p;
+            self.min_buf_b[i] = p;
+            self.seed_power[i] = p;
         }
+        self.has_seed = true;
         self.initialized = true;
         self.min_counter = 0;
     }
 
     /// Processes a single FFT frame magnitude spectrum.
-    fn update(&mut self, magnitudes: &[f32]) {
+    fn update(&mut self, magnitudes: &[f32], adapt_rate: f32) {
         for i in 0..BINS {
             let power = magnitudes[i] * magnitudes[i];
             // Exponential smoothing of the signal power spectrum
@@ -316,11 +915,18 @@ impl McraState {
             // locks the noise estimate at the learned lead-in level so MMSE gain
             // works as designed — suppressing relative to actual noise, not creeping
             // up during music. Rung (i): retune a constant.
-            let alpha_d = MCRA_ALPHA_D_SLOW * spp + MCRA_ALPHA_D_FAST * (1.0 - spp);
+            let adapt = adapt_rate.clamp(0.0, 1.0);
+            let alpha_fast = 0.96 - 0.12 * adapt;
+            let alpha_d = MCRA_ALPHA_D_SLOW * spp + alpha_fast * (1.0 - spp);
 
             let power = magnitudes[i] * magnitudes[i];
-            self.noise_est[i] = alpha_d * self.noise_est[i] + (1.0 - alpha_d) * power;
-            self.noise_est[i] = self.noise_est[i].max(1e-15);
+            let mut next_est = alpha_d * self.noise_est[i] + (1.0 - alpha_d) * power;
+            if self.has_seed {
+                let max_drift = 1.2 + 1.8 * adapt;
+                next_est =
+                    next_est.clamp(self.seed_power[i] * 0.25, self.seed_power[i] * max_drift);
+            }
+            self.noise_est[i] = next_est.max(1e-15);
         }
     }
 
@@ -328,198 +934,6 @@ impl McraState {
     fn noise_magnitude(&self, i: usize) -> f32 {
         self.noise_est[i].sqrt()
     }
-}
-
-// ============================================================================
-// Per-Bin Channel Gain Application
-// Applies Ephraim-Malah MMSE gain with noise masking, decision-directed SNR,
-// spectral floor, and temporal gain smoothing for a single frequency bin.
-// ============================================================================
-#[inline]
-fn apply_bin_gain(
-    mag: f32,
-    fft_re: f32,
-    fft_im: f32,
-    noise_val: f32,
-    prev_clean_mag: &mut f32,
-    alpha: f32,
-    floor_val: f32,
-) -> (f32, f32) {
-    if noise_val <= 0.0 {
-        *prev_clean_mag = mag;
-        return (fft_re, fft_im);
-    }
-
-    let noise_sq = noise_val * noise_val + 1e-10;
-    let signal_sq = mag * mag;
-    let mut gamma = signal_sq / noise_sq;
-
-    let prev_clean_sq = *prev_clean_mag * *prev_clean_mag;
-
-    // Noise Masking Threshold: bypass suppression for bins where established clean
-    // signal (prev_clean_sq, not raw instantaneous power) dominates noise by >20dB,
-    // so 1-frame click residuals in quiet bins cannot inflate gamma and escape MMSE.
-    if noise_sq < prev_clean_sq * 0.01 && noise_sq < signal_sq * 0.01 {
-        let ratio = noise_sq / (signal_sq * 0.01);
-        gamma = gamma.max(1000.0 * (1.0 - ratio));
-    }
-
-    // DD a priori SNR: blends previous-frame clean magnitude with current
-    // instantaneous SNR. α_dd=0.92 (was 0.98): faster transient tracking.
-    // At 0.98, the tracker needs ~50 frames (133ms) to reach 63% of a new
-    // onset level — that smears transients (A_pres min 0.77). At 0.92,
-    // ~12 frames (32ms) — 4× faster. Risk: slightly noisier noise estimate.
-    // Predicted: A_pres min↑; guard O_sup, M_noise, B_tilt.
-    let alpha_dd = 0.92;
-    let xi = alpha_dd * (prev_clean_sq / noise_sq) + (1.0 - alpha_dd) * (gamma - 1.0).max(0.0);
-
-    let em_gain_raw = ephraim_malah_gain(xi, gamma);
-    let em_gain = (1.0 - (1.0 - em_gain_raw) * alpha).clamp(0.0, 1.0);
-
-    let min_floor = noise_val * floor_val;
-    let clean_mag = (mag * em_gain).max(min_floor).min(mag);
-    *prev_clean_mag = clean_mag;
-
-    let target_gain = clean_mag / mag.max(1e-6);
-
-    (fft_re * target_gain, fft_im * target_gain)
-}
-
-#[inline]
-fn apply_tkeo_repair(
-    block: &mut [f32; HOP_SIZE],
-    repaired: &mut [bool],
-    click_sense: f32,
-    crackle_sense: f32,
-) {
-    if click_sense <= 0.0 && crackle_sense <= 0.0 {
-        repaired.fill(false);
-        return;
-    }
-
-    // H2: half-sensitivity curve (L001) — reintroduced 2026-06-27. The linear ramp
-    // (1.0 - s) collapsed the threshold toward the 0.01 floor at high sensitivity,
-    // causing TKEO to repair musical transients (drum attacks, picks) along with
-    // dust. The 0.5* halving makes the curve reach a sane 6.0 at max (not 0.01),
-    // matching docs/mathematics.md §7. Rung (i): retune a constant.
-    // Predicted: A_pres min↑ (fewer clean-transient repairs), O_sup↓; guard R_click.
-    let click_threshold = if click_sense > 0.0 {
-        12.0 * (1.0 - 0.5 * click_sense).max(0.01)
-    } else {
-        f32::MAX
-    };
-    let crackle_threshold = if crackle_sense > 0.0 {
-        5.0 * (1.0 - 0.5 * crackle_sense).max(0.01)
-    } else {
-        f32::MAX
-    };
-
-    repaired.fill(false);
-
-    let mut hpf = [0.0; HOP_SIZE];
-    for n in 1..HOP_SIZE {
-        hpf[n] = block[n] - block[n - 1];
-    }
-
-    let mut tkeo = [0.0; HOP_SIZE];
-    for n in 1..HOP_SIZE - 1 {
-        tkeo[n] = hpf[n] * hpf[n] - hpf[n - 1] * hpf[n + 1];
-    }
-
-    let mut current_variance = 1e-9_f32;
-    for n in 1..HOP_SIZE {
-        current_variance += hpf[n] * hpf[n];
-    }
-    current_variance /= HOP_SIZE as f32;
-
-    let raw = *block;
-
-    // Pass 1: Detect clicks; read from `raw` so the 3-point crackle median is non-recursive.
-    for n in 1..HOP_SIZE - 1 {
-        let tkeo_val = tkeo[n].abs();
-
-        if tkeo_val > click_threshold * current_variance && tkeo_val > 1e-5_f32 {
-            repaired[n] = true;
-        } else if tkeo_val > crackle_threshold * current_variance && tkeo_val > 1e-6_f32 {
-            let a = raw[n - 1];
-            let b = raw[n];
-            let c = raw[n + 1];
-            let min = a.min(b).min(c);
-            let max = a.max(b).max(c);
-            block[n] = a + b + c - min - max;
-        }
-    }
-
-    // Pass 1.5: Dilate click detection (Guard Bands)
-    // Physical vinyl pops are wide, but a 15-sample guard band is too large
-    // and causes a "bath" sound due to excessive high-frequency loss.
-    // We reduce this to 3 samples to catch the immediate shoulders.
-    let mut dilated = [false; HOP_SIZE];
-    for n in 0..HOP_SIZE {
-        if repaired[n] {
-            let start = n.saturating_sub(3);
-            let end = (n + 3).min(HOP_SIZE - 1);
-            for i in start..=end {
-                dilated[i] = true;
-            }
-        }
-    }
-    repaired.copy_from_slice(&dilated);
-
-    // Pass 2: Gap-spanning Cubic Hermite Interpolation
-    // Replaces the linear interpolator which caused derivative discontinuities (transients)
-    let mut n = 1;
-    while n < HOP_SIZE - 2 {
-        if repaired[n] {
-            let start = n;
-            let mut end = n;
-            while end < HOP_SIZE - 2 && repaired[end] {
-                end += 1;
-            }
-            end -= 1; // Last corrupted sample
-
-            let val_start = block[start - 1];
-            let val_end = block[end + 1];
-
-            // Estimate derivatives at the boundaries using finite differences
-            let m0 = if start >= 2 {
-                block[start - 1] - block[start - 2]
-            } else {
-                0.0
-            };
-            let m1 = if end + 2 < HOP_SIZE {
-                block[end + 2] - block[end + 1]
-            } else {
-                0.0
-            };
-
-            let gap_len = (end - start + 2) as f32;
-            let tan_scale = gap_len.min(4.0);
-            let env_bound = 2.0 * val_start.abs().max(val_end.abs());
-            let tan0 = (m0 * tan_scale).clamp(-env_bound, env_bound);
-            let tan1 = (m1 * tan_scale).clamp(-env_bound, env_bound);
-
-            for i in start..=end {
-                let t = (i - start + 1) as f32 / gap_len;
-                let t2 = t * t;
-                let t3 = t2 * t;
-
-                // Hermite basis functions
-                let h00 = 2.0 * t3 - 3.0 * t2 + 1.0;
-                let h10 = t3 - 2.0 * t2 + t;
-                let h01 = -2.0 * t3 + 3.0 * t2;
-                let h11 = t3 - t2;
-
-                // Interpolate
-                block[i] = h00 * val_start + h10 * tan0 + h01 * val_end + h11 * tan1;
-            }
-            n = end + 1;
-        } else {
-            n += 1;
-        }
-    }
-    // Former H3 crest-factor guard (`0.4*mean + 0.6*x`) removed: on zero-mean
-    // audio it left crest unchanged and attenuated repaired 512-sample blocks by 4.4 dB.
 }
 
 // ============================================================================
@@ -627,6 +1041,7 @@ struct ChannelState {
     profile_loaded: bool,
     prev_magnitude: Vec<f32>,
     prev_clean_mag: Vec<f32>,
+    prev_gain: Vec<f32>,
     transient_hold: usize,
     flux_mean: f32,
     delay_line: Vec<f32>,
@@ -634,6 +1049,7 @@ struct ChannelState {
     lookahead_delay: Vec<f32>,
     lookahead_ptr: usize,
     tkeo: TkeoDetector,
+    declick: ArDeclicker,
     mcra: McraState,
     fft_in: Vec<Complex32>,
     mag: Vec<f32>,
@@ -650,6 +1066,7 @@ impl ChannelState {
             profile_loaded: false,
             prev_magnitude: vec![0.0; BINS],
             prev_clean_mag: vec![0.0; BINS],
+            prev_gain: vec![1.0; BINS],
             transient_hold: 0,
             flux_mean: 0.01,
             delay_line: vec![0.0; 2 * HOP_SIZE + lookahead_samples],
@@ -657,6 +1074,7 @@ impl ChannelState {
             lookahead_delay: vec![0.0; lookahead_samples],
             lookahead_ptr: 0,
             tkeo: TkeoDetector::new(sample_rate),
+            declick: ArDeclicker::new(),
             mcra: McraState::new(),
             fft_in: vec![Complex32::new(0.0, 0.0); FFT_SIZE],
             mag: vec![0.0; BINS],
@@ -670,7 +1088,9 @@ impl ChannelState {
         self.fifo_fill = 0;
         self.prev_magnitude.fill(0.0);
         self.prev_clean_mag.fill(0.0);
+        self.prev_gain.fill(1.0);
         self.transient_hold = 0;
+        self.declick.reset();
     }
 }
 
@@ -794,6 +1214,7 @@ struct SvnrPlugin {
     floor_min_b: f32,
     floor_timer: f32,
     env_rms: f32,
+    smooth_gate: f32,
 
     fft_forward: Arc<dyn rustfft::Fft<f32>>,
     fft_inverse: Arc<dyn rustfft::Fft<f32>>,
@@ -1116,6 +1537,7 @@ pub extern "C" fn instantiate_svnr(
         floor_min_b: 1.0,
         floor_timer: 0.0,
         env_rms: 0.0,
+        smooth_gate: 0.0,
         fft_forward,
         fft_inverse,
         status_timer: 0.0,
@@ -1170,15 +1592,18 @@ fn process_stereo(
     click_sense: f32,
     crackle_sense: f32,
     gate_factor: f32,
+    adapt_rate: f32,
 ) {
-    apply_tkeo_repair(
+    apply_ms_ar_lsar_repair(
+        &mut plugin.left.declick,
+        &mut plugin.right.declick,
         input_block_l,
-        &mut plugin.left.repaired,
-        click_sense,
-        crackle_sense,
-    );
-    apply_tkeo_repair(
         input_block_r,
+        &mut plugin.left.lookahead_delay,
+        &mut plugin.right.lookahead_delay,
+        plugin.left.lookahead_ptr,
+        plugin.right.lookahead_ptr,
+        &mut plugin.left.repaired,
         &mut plugin.right.repaired,
         click_sense,
         crackle_sense,
@@ -1232,8 +1657,10 @@ fn process_stereo(
         plugin.left.flux_mean = 0.95 * plugin.left.flux_mean + 0.05 * flux_l;
         plugin.right.flux_mean = 0.95 * plugin.right.flux_mean + 0.05 * flux_r;
 
-        let is_transient_l = flux_l > 2.0 * plugin.left.flux_mean && flux_l > 0.01;
-        let is_transient_r = flux_r > 2.0 * plugin.right.flux_mean && flux_r > 0.01;
+        let is_transient_l =
+            flux_l > 2.2 * plugin.left.flux_mean && flux_l > 0.5 && gate_factor < 0.5;
+        let is_transient_r =
+            flux_r > 2.2 * plugin.right.flux_mean && flux_r > 0.5 && gate_factor < 0.5;
         if is_transient_l || is_transient_r {
             if plugin.left.transient_hold == 0 {
                 plugin.left.transient_hold = 2;
@@ -1244,150 +1671,192 @@ fn process_stereo(
         }
 
         // 4. Update the MCRA dynamic tracker
-        plugin.left.mcra.update(&plugin.left.mag);
-        plugin.right.mcra.update(&plugin.right.mag);
+        plugin.left.mcra.update(&plugin.left.mag, adapt_rate);
+        plugin.right.mcra.update(&plugin.right.mag, adapt_rate);
 
-        // 5. Apply Gain Adjustments
-        for i in 0..BINS {
-            let l_real = plugin.left.fft_in[i].re;
-            let l_imag = plugin.left.fft_in[i].im;
-            let r_real = plugin.right.fft_in[i].re;
-            let r_imag = plugin.right.fft_in[i].im;
-
-            let l_mag = plugin.left.mag[i];
-            let r_mag = plugin.right.mag[i];
-
-            // Coherence estimation: lowers subtraction strength for correlated
-            // stereo signals (monophonic center vocals) to maintain center image stability.
-            let dot_product = l_real * r_real + l_imag * r_imag;
-            let correlation = if l_mag * r_mag > 1e-10 {
-                dot_product / (l_mag * r_mag)
-            } else {
-                0.0
-            };
-            let corr_factor = if correlation > 0.8 { 0.5 } else { 1.0 };
-
-            let mut strength_l = strength * corr_factor;
-            if plugin.left.transient_hold > 0 {
-                strength_l *= 0.0; // kill MMSE on transients (H13: A_pres 0.777→0.838)
+        // 5. Mid/Side OM-LSA Spectral Gain Estimation (Cohen & Berdugo 2001)
+        if plugin.is_learning {
+            for i in 0..BINS {
+                plugin.learn_accum_l[i] += plugin.left.mag[i];
+                plugin.learn_accum_r[i] += plugin.right.mag[i];
             }
-            let mut strength_r = strength * corr_factor;
-            if plugin.right.transient_hold > 0 {
-                strength_r *= 0.0;
+        } else {
+            // Smooth silence gate (~400 ms attack into silence, instant release on music!)
+            if gate_factor < plugin.smooth_gate {
+                plugin.smooth_gate = gate_factor;
+            } else {
+                plugin.smooth_gate = 0.88 * plugin.smooth_gate + 0.12 * gate_factor;
             }
+            let sg = plugin.smooth_gate;
 
-            // Frequency Weighting (Treble protection shelf & Sub-bass protection):
-            // 2kHz - 8kHz: Primary crackle & click frequency band -> full target subtraction.
-            // 8kHz - 12kHz: Upper treble sibilance/hiss -> 0.6x subtraction to prevent muffling.
-            // >12kHz: Air band -> 0.15x subtraction to protect extreme highs and retain brightness.
-            // <200Hz: Bass band -> 0.3x subtraction to safeguard sub-bass frequencies.
-            let freq_hz = (i as f32) * (plugin.sample_rate as f32) / (FFT_SIZE as f32);
-            let base_weight = if freq_hz > 2000.0 && freq_hz < 8000.0 {
-                1.5
-            } else if freq_hz >= 8000.0 && freq_hz < 12000.0 {
-                0.6
-            } else if freq_hz >= 12000.0 {
-                0.15
-            } else if freq_hz <= 200.0 {
-                0.3
-            } else {
-                1.0
-            };
+            let mut xi_m = [0.0_f32; BINS];
+            let mut xi_s = [0.0_f32; BINS];
+            let mut gamma_m = [1.0_f32; BINS];
+            let mut gamma_s = [1.0_f32; BINS];
+            let alpha_dd = 0.92_f32;
 
-            // Dynamic Silence Gating: when music stops (gate_factor -> 1.0),
-            // protection weights interpolate to 1.0 to fully mute residual hiss.
-            let freq_weight = base_weight * (1.0 - gate_factor) + (1.0 * gate_factor);
-
-            // Teager-Kaiser Energy scaling:
-            // Scales high-frequency target based on real-time Crackle Intensity Index.
-            // When crackles are actively detected, subtraction strength is dynamically boosted.
-            // H4: dampen CII drive on musical-transient blocks. TkeoDetector
-            // fires on hi-hats/picks and inflates CII, which boosts high-freq
-            // MMSE α on CLEAN music — the exact dulling loop the user reported.
-            // Transient blocks are already flagged by spectral flux; when active,
-            // only 20% of CII passes through → less treble suppression on music
-            // while still tracking actual groove crackle.
-            let cii_l = plugin.left.tkeo.cii;
-            let cii_r = plugin.right.tkeo.cii;
-            let trans_l = is_transient_l || plugin.left.transient_hold > 0;
-            let trans_r = is_transient_r || plugin.right.transient_hold > 0;
-            let eff_cii_l = if trans_l { cii_l * 0.2 } else { cii_l };
-            let eff_cii_r = if trans_r { cii_r * 0.2 } else { cii_r };
-            let high_freq_boost_l = 1.5 + eff_cii_l * 1.0;
-            let high_freq_boost_r = 1.5 + eff_cii_r * 1.0;
-
-            let band_weight_l = if freq_hz < 500.0 {
-                0.2
-            } else if freq_hz < 4000.0 {
-                0.7
-            } else {
-                high_freq_boost_l
-            };
-            let band_weight_r = if freq_hz < 500.0 {
-                0.2
-            } else if freq_hz < 4000.0 {
-                0.7
-            } else {
-                high_freq_boost_r
-            };
-
-            let alpha_l = (strength_l * 0.25 * band_weight_l * freq_weight)
-                .max(0.0)
-                .min(1.0);
-            let alpha_r = (strength_r * 0.25 * band_weight_r * freq_weight)
-                .max(0.0)
-                .min(1.0);
-
-            let mut out_l_re = l_real;
-            let mut out_l_im = l_imag;
-            let mut out_r_re = r_real;
-            let mut out_r_im = r_imag;
-
-            if plugin.is_learning {
-                plugin.learn_accum_l[i] += l_mag;
-                plugin.learn_accum_r[i] += r_mag;
-            } else {
-                // --- LEFT CHANNEL ---
-                let noise_val_l = if plugin.left.mcra.initialized {
+            for i in 0..BINS {
+                let nm = if plugin.left.mcra.initialized {
                     plugin.left.mcra.noise_magnitude(i)
                 } else if plugin.left.profile_loaded {
                     plugin.left.noise_profile[i]
                 } else {
                     0.0
                 };
+                if nm > 0.0 {
+                    let n_sq = nm * nm + 1e-12;
+                    let s_sq = plugin.left.mag[i] * plugin.left.mag[i];
+                    let prev_sq = plugin.left.prev_clean_mag[i] * plugin.left.prev_clean_mag[i];
+                    let g = s_sq / n_sq;
+                    gamma_m[i] = g;
+                    xi_m[i] = (alpha_dd * (prev_sq / n_sq) + (1.0 - alpha_dd) * (g - 1.0).max(0.0))
+                        .max(1e-6);
+                } else {
+                    xi_m[i] = 1e6;
+                    gamma_m[i] = 1e6;
+                }
 
-                (out_l_re, out_l_im) = apply_bin_gain(
-                    l_mag,
-                    l_real,
-                    l_imag,
-                    noise_val_l,
-                    &mut plugin.left.prev_clean_mag[i],
-                    alpha_l,
-                    floor_val,
-                );
-
-                // --- RIGHT CHANNEL ---
-                let noise_val_r = if plugin.right.mcra.initialized {
+                let ns = if plugin.right.mcra.initialized {
                     plugin.right.mcra.noise_magnitude(i)
                 } else if plugin.right.profile_loaded {
                     plugin.right.noise_profile[i]
                 } else {
                     0.0
                 };
-
-                (out_r_re, out_r_im) = apply_bin_gain(
-                    r_mag,
-                    r_real,
-                    r_imag,
-                    noise_val_r,
-                    &mut plugin.right.prev_clean_mag[i],
-                    alpha_r,
-                    floor_val,
-                );
+                if ns > 0.0 {
+                    let n_sq = ns * ns + 1e-12;
+                    let s_sq = plugin.right.mag[i] * plugin.right.mag[i];
+                    let prev_sq = plugin.right.prev_clean_mag[i] * plugin.right.prev_clean_mag[i];
+                    let g = s_sq / n_sq;
+                    gamma_s[i] = g;
+                    xi_s[i] = (alpha_dd * (prev_sq / n_sq) + (1.0 - alpha_dd) * (g - 1.0).max(0.0))
+                        .max(1e-6);
+                } else {
+                    xi_s[i] = 1e6;
+                    gamma_s[i] = 1e6;
+                }
             }
 
-            plugin.left.fft_in[i] = Complex32::new(out_l_re, out_l_im);
-            plugin.right.fft_in[i] = Complex32::new(out_r_re, out_r_im);
+            let mut xi_sum_m = 0.0_f32;
+            let mut xi_sum_s = 0.0_f32;
+            let bin_lo = 5usize;
+            let bin_hi = 170usize;
+            for b in bin_lo..bin_hi {
+                xi_sum_m += xi_m[b].min(50.0);
+                xi_sum_s += xi_s[b].min(50.0);
+            }
+            let xi_glob_m = xi_sum_m / (bin_hi - bin_lo) as f32;
+            let xi_glob_s = xi_sum_s / (bin_hi - bin_lo) as f32;
+            let xi_scale_m = if xi_glob_m < 1.2 { 8.0 } else { 1.5 };
+            let xi_scale_s = if xi_glob_s < 1.2 { 9.0 } else { 2.2 };
+
+            let level_norm = (strength * 0.25).clamp(0.0, 1.5);
+            let trans_bypass_m = plugin.left.transient_hold > 0;
+            let trans_bypass_s = plugin.right.transient_hold > 0;
+            let eff_cii_m = if trans_bypass_m {
+                plugin.left.tkeo.cii * 0.2
+            } else {
+                plugin.left.tkeo.cii
+            };
+            let eff_cii_s = if trans_bypass_s {
+                plugin.right.tkeo.cii * 0.2
+            } else {
+                plugin.right.tkeo.cii
+            };
+
+            let depth_m_db = level_norm * (20.0 + 4.0 * sg);
+            let depth_s_db = level_norm * (25.0 + 5.0 * sg);
+            let manual_g_min = if floor_val > 0.01 { floor_val } else { 0.0 };
+
+            for i in 0..BINS {
+                let freq_hz = (i as f32) * (plugin.sample_rate as f32) / (FFT_SIZE as f32);
+                let w_m = smooth_freq_weight(freq_hz, eff_cii_m, sg);
+                let w_s = smooth_freq_weight(freq_hz, eff_cii_s, sg);
+
+                let (raw_gm, p_m, gmin_m) =
+                    if trans_bypass_m || level_norm <= 1e-4 || xi_m[i] >= 1e5 {
+                        (1.0, 1.0, 1.0)
+                    } else {
+                        let b0 = i.saturating_sub(2);
+                        let b1 = (i + 2).min(BINS - 1);
+                        let mut s = 0.0_f32;
+                        for k in b0..=b1 {
+                            s += xi_m[k];
+                        }
+                        let xi_bar = s / (b1 - b0 + 1) as f32;
+                        let q = (1.0 - xi_bar / xi_scale_m).clamp(0.05, 0.99);
+                        let v = ((xi_m[i] / (1.0 + xi_m[i])) * gamma_m[i]).min(20.0);
+                        let p = 1.0 / (1.0 + (q / (1.0 - q)) * (1.0 + xi_m[i]) * (-v).exp());
+                        let g_lsa = mmse_lsa_gain(xi_m[i], gamma_m[i]).max(1e-4);
+                        let g_min = 10.0_f32
+                            .powf(-(depth_m_db * w_m) / 20.0)
+                            .clamp(0.015, 1.0)
+                            .max(manual_g_min);
+                        let g = (g_lsa.powf(p) * g_min.powf(1.0 - p)).clamp(g_min, 1.0);
+                        (g, p, g_min)
+                    };
+
+                let (raw_gs, p_s, gmin_s) =
+                    if trans_bypass_s || level_norm <= 1e-4 || xi_s[i] >= 1e5 {
+                        (1.0, 1.0, 1.0)
+                    } else {
+                        let b0 = i.saturating_sub(2);
+                        let b1 = (i + 2).min(BINS - 1);
+                        let mut s = 0.0_f32;
+                        for k in b0..=b1 {
+                            s += xi_s[k];
+                        }
+                        let xi_bar = s / (b1 - b0 + 1) as f32;
+                        let q = (1.0 - xi_bar / xi_scale_s).clamp(0.05, 0.99);
+                        let v = ((xi_s[i] / (1.0 + xi_s[i])) * gamma_s[i]).min(20.0);
+                        let p = 1.0 / (1.0 + (q / (1.0 - q)) * (1.0 + xi_s[i]) * (-v).exp());
+                        let g_lsa = mmse_lsa_gain(xi_s[i], gamma_s[i]).max(1e-4);
+                        let g_min = 10.0_f32
+                            .powf(-(depth_s_db * w_s) / 20.0)
+                            .clamp(0.01, 1.0)
+                            .max(manual_g_min);
+                        let g = (g_lsa.powf(p) * g_min.powf(1.0 - p)).clamp(g_min, 1.0);
+                        (g, p, g_min)
+                    };
+
+                let quiet_m = xi_glob_m < 1.2;
+                let quiet_s = xi_glob_s < 1.2;
+                let final_gm = if raw_gm >= plugin.left.prev_gain[i] {
+                    if quiet_m && p_m < 0.4 {
+                        0.98 * plugin.left.prev_gain[i] + 0.02 * raw_gm
+                    } else {
+                        p_m * raw_gm
+                            + (1.0 - p_m) * (0.94 * plugin.left.prev_gain[i] + 0.06 * raw_gm)
+                    }
+                } else {
+                    0.68 * plugin.left.prev_gain[i] + 0.32 * raw_gm
+                }
+                .clamp(gmin_m, 1.0);
+
+                let final_gs = if raw_gs >= plugin.right.prev_gain[i] {
+                    if quiet_s && p_s < 0.4 {
+                        0.98 * plugin.right.prev_gain[i] + 0.02 * raw_gs
+                    } else {
+                        p_s * raw_gs
+                            + (1.0 - p_s) * (0.94 * plugin.right.prev_gain[i] + 0.06 * raw_gs)
+                    }
+                } else {
+                    0.68 * plugin.right.prev_gain[i] + 0.32 * raw_gs
+                }
+                .clamp(gmin_s, 1.0);
+
+                plugin.left.prev_gain[i] = final_gm;
+                plugin.right.prev_gain[i] = final_gs;
+                plugin.left.prev_clean_mag[i] = plugin.left.mag[i] * final_gm;
+                plugin.right.prev_clean_mag[i] = plugin.right.mag[i] * final_gs;
+
+                let m_re = plugin.left.fft_in[i].re;
+                let m_im = plugin.left.fft_in[i].im;
+                let s_re = plugin.right.fft_in[i].re;
+                let s_im = plugin.right.fft_in[i].im;
+                plugin.left.fft_in[i] = Complex32::new(m_re * final_gm, m_im * final_gm);
+                plugin.right.fft_in[i] = Complex32::new(s_re * final_gs, s_im * final_gs);
+            }
         }
 
         if plugin.left.transient_hold > 0 {
@@ -1614,24 +2083,9 @@ pub extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong)
         plugin.floor_timer = 0.0;
     }
 
-    let adapt_sense = unsafe { *plugin.port_adapt };
-    if adapt_sense > 0.0 {
-        let tracked_min = plugin.floor_min_a.min(plugin.floor_min_b);
-        floor_val = floor_val * (1.0 - adapt_sense) + tracked_min * adapt_sense;
-    }
-
-    if strength < 0.0 {
-        strength = 0.0;
-    }
-    if strength > 10.0 {
-        strength = 10.0;
-    }
-    if floor_val < 0.001 {
-        floor_val = 0.001;
-    }
-    if floor_val > 0.5 {
-        floor_val = 0.5;
-    }
+    let adapt_sense = unsafe { (*plugin.port_adapt).clamp(0.0, 1.0) };
+    strength = strength.clamp(0.0, 10.0);
+    floor_val = floor_val.clamp(0.0, 0.5);
 
     if learn_signal && !plugin.is_learning {
         plugin.learn_accum_l.fill(0.0);
@@ -1672,14 +2126,16 @@ pub extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong)
             plugin.right.delay_ptr =
                 (plugin.right.delay_ptr + 1) % (2 * HOP_SIZE + plugin.lookahead_samples);
 
-            plugin.left.lookahead_delay[plugin.left.lookahead_ptr] = val_l;
-            plugin.right.lookahead_delay[plugin.right.lookahead_ptr] = val_r;
+            let val_m = (val_l + val_r) * INV_SQRT2;
+            let val_s = (val_l - val_r) * INV_SQRT2;
+            plugin.left.lookahead_delay[plugin.left.lookahead_ptr] = val_m;
+            plugin.right.lookahead_delay[plugin.right.lookahead_ptr] = val_s;
             plugin.left.lookahead_ptr = (plugin.left.lookahead_ptr + 1) % plugin.lookahead_samples;
             plugin.right.lookahead_ptr =
                 (plugin.right.lookahead_ptr + 1) % plugin.lookahead_samples;
 
-            let _ = plugin.left.tkeo.process(val_l);
-            let _ = plugin.right.tkeo.process(val_r);
+            let _ = plugin.left.tkeo.process(val_m);
+            let _ = plugin.right.tkeo.process(val_s);
         }
     } else {
         // Emit as many processed samples as the host requested
@@ -1720,36 +2176,26 @@ pub extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong)
         while plugin.in_buf_l.len() >= HOP_SIZE && plugin.in_buf_r.len() >= HOP_SIZE {
             let mut in_block_l = [0.0; HOP_SIZE];
             let mut in_block_r = [0.0; HOP_SIZE];
-            let mut transient_detected_l = false;
-            let mut transient_detected_r = false;
-
             for i in 0..HOP_SIZE {
                 let val_l = plugin.in_buf_l.pop().unwrap();
                 let val_r = plugin.in_buf_r.pop().unwrap();
+                let val_m = (val_l + val_r) * INV_SQRT2;
+                let val_s = (val_l - val_r) * INV_SQRT2;
 
-                if plugin.left.tkeo.process(val_l) {
-                    transient_detected_l = true;
-                }
-                if plugin.right.tkeo.process(val_r) {
-                    transient_detected_r = true;
-                }
+                let _ = plugin.left.tkeo.process(val_m);
+                let _ = plugin.right.tkeo.process(val_s);
 
-                let delayed_l = plugin.left.lookahead_delay[plugin.left.lookahead_ptr];
-                let delayed_r = plugin.right.lookahead_delay[plugin.right.lookahead_ptr];
-                plugin.left.lookahead_delay[plugin.left.lookahead_ptr] = val_l;
-                plugin.right.lookahead_delay[plugin.right.lookahead_ptr] = val_r;
+                let delayed_m = plugin.left.lookahead_delay[plugin.left.lookahead_ptr];
+                let delayed_s = plugin.right.lookahead_delay[plugin.right.lookahead_ptr];
+                plugin.left.lookahead_delay[plugin.left.lookahead_ptr] = val_m;
+                plugin.right.lookahead_delay[plugin.right.lookahead_ptr] = val_s;
                 plugin.left.lookahead_ptr =
                     (plugin.left.lookahead_ptr + 1) % plugin.lookahead_samples;
                 plugin.right.lookahead_ptr =
                     (plugin.right.lookahead_ptr + 1) % plugin.lookahead_samples;
 
-                in_block_l[i] = delayed_l;
-                in_block_r[i] = delayed_r;
-            }
-
-            if transient_detected_l || transient_detected_r {
-                plugin.left.transient_hold = 2;
-                plugin.right.transient_hold = 2;
+                in_block_l[i] = delayed_m;
+                in_block_r[i] = delayed_s;
             }
 
             let mut out_block_l = [0.0; HOP_SIZE];
@@ -1787,11 +2233,14 @@ pub extern "C" fn run_svnr(instance: LADSPA_Handle, sample_count: libc::c_ulong)
                 click_sense,
                 crackle_sense,
                 gate_factor,
+                adapt_sense,
             );
 
             for i in 0..HOP_SIZE {
-                plugin.out_buf_l.push(out_block_l[i]);
-                plugin.out_buf_r.push(out_block_r[i]);
+                let m = out_block_l[i];
+                let s = out_block_r[i];
+                plugin.out_buf_l.push((m + s) * INV_SQRT2);
+                plugin.out_buf_r.push((m - s) * INV_SQRT2);
             }
 
             if plugin.is_learning {
@@ -1961,7 +2410,7 @@ pub extern "C" fn ladspa_descriptor(index: libc::c_ulong) -> *const LADSPA_Descr
         unique_id: 1989,
         label: c"svnr".as_ptr(),
         properties: LADSPA_PROPERTY_REALTIME,
-        name: c"Surface Vinyl Noise Reduction (SVNR) v2.2.2".as_ptr(),
+        name: c"Surface Vinyl Noise Reduction (SVNR) v2.3.0".as_ptr(),
         maker: c"Groove DSP Team".as_ptr(),
         copyright: c"Copyright (c) 2026, GPLv3".as_ptr(),
         port_count: 12,
@@ -1985,22 +2434,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_ephraim_malah_bounds() {
-        // High SNR should have gain close to 1.0 (no attenuation)
-        let gain_high = ephraim_malah_gain(100.0, 100.0);
+    fn test_mmse_lsa_bounds_and_continuity() {
+        let gain_high = mmse_lsa_gain(100.0, 100.0);
         assert!(
-            gain_high > 0.95 && gain_high <= 1.0,
-            "High SNR gain was {}",
+            gain_high > 0.98 && gain_high <= 1.0,
+            "High SNR LSA gain was {}",
             gain_high
         );
 
-        // Low SNR should have gain close to 0.0 (aggressive attenuation)
-        let gain_low = ephraim_malah_gain(1e-5, 0.001);
-        assert!(gain_low < 0.1, "Low SNR gain was {}", gain_low);
+        let gain_low_noise = mmse_lsa_gain(1e-5, 1.0);
+        assert!(
+            gain_low_noise < 0.01,
+            "Low-xi LSA gain in unit noise was {}",
+            gain_low_noise
+        );
+        let gain_low = mmse_lsa_gain(1e-5, 0.001);
+        assert!(gain_low < 0.1, "Low SNR LSA gain was {}", gain_low);
+        assert_eq!(mmse_lsa_gain(0.0, 0.0), 0.0);
 
-        // Verify clamping at zero limits
-        let gain_zero = ephraim_malah_gain(0.0, 0.0);
-        assert_eq!(gain_zero, 0.0);
+        // Verify E1(v) continuity across the v = 1.0 polynomial/Pade splice (<1e-4 gap)
+        let left = exp_int_e1(0.9999);
+        let right = exp_int_e1(1.0001);
+        assert!(
+            (left - right).abs() < 1e-3,
+            "E1 discontinuity at v=1: {} vs {}",
+            left,
+            right
+        );
     }
 
     #[test]
@@ -2179,12 +2639,150 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::assertions_on_constants)]
-    fn test_lut_verification() {
+    fn test_ar_lsar_multitone_click_restoration() {
+        // Synthesize a clean two-tone musical chord (440 Hz + 3520 Hz) across two hops + lookahead
+        let sr = 48_000.0_f32;
+        let total = AR_PRE + HOP_SIZE + 144;
+        let mut clean = vec![0.0_f32; total];
+        for (n, val) in clean.iter_mut().enumerate() {
+            let t = n as f32 / sr;
+            *val = 0.20 * (2.0 * std::f32::consts::PI * 440.0 * t).sin()
+                + 0.08 * (2.0 * std::f32::consts::PI * 3520.0 * t).sin();
+        }
+
+        let mut declick_m = ArDeclicker::new();
+        let mut declick_s = ArDeclicker::new();
+        declick_m.hist.copy_from_slice(&clean[..AR_PRE]);
+        declick_m.initialized = true;
+        declick_s.initialized = true;
+
+        let mut block_m = [0.0_f32; HOP_SIZE];
+        block_m.copy_from_slice(&clean[AR_PRE..AR_PRE + HOP_SIZE]);
+        let mut block_s = [0.0_f32; HOP_SIZE];
+        let mut look_m = clean[AR_PRE + HOP_SIZE..].to_vec();
+        let mut look_s = vec![0.0_f32; 144];
+
+        // Inject a realistic 14-sample decaying stylus click on Side & Mid at sample 200
+        for k in 0..14 {
+            let imp = 0.65 * (-(k as f32) / 3.5).exp();
+            block_m[200 + k] += imp;
+            block_s[200 + k] += imp;
+        }
+        let err_before: f32 = (195..220)
+            .map(|i| {
+                let d = block_m[i] - clean[AR_PRE + i];
+                d * d
+            })
+            .sum();
+
+        let mut rep_m = vec![false; HOP_SIZE];
+        let mut rep_s = vec![false; HOP_SIZE];
+        apply_ms_ar_lsar_repair(
+            &mut declick_m,
+            &mut declick_s,
+            &mut block_m,
+            &mut block_s,
+            &mut look_m,
+            &mut look_s,
+            0,
+            0,
+            &mut rep_m,
+            &mut rep_s,
+            0.75,
+            0.75,
+        );
+
+        let err_after: f32 = (195..220)
+            .map(|i| {
+                let d = block_m[i] - clean[AR_PRE + i];
+                d * d
+            })
+            .sum();
+        let atten_db = 10.0 * (err_before / err_after.max(1e-12)).log10();
         assert!(
-            M_V_LUT[0] > 0.99 && M_V_LUT[0] < 1.01,
-            "LUT[0] should be ~1.0, was {}",
-            M_V_LUT[0]
+            atten_db > 25.0,
+            "Expected >25 dB LSAR click attenuation on two-tone signal, got {:.2} dB",
+            atten_db
+        );
+    }
+
+    #[test]
+    fn test_mid_side_vertical_groove_suppression() {
+        let handle = instantiate_svnr(std::ptr::null(), 48000);
+        let mut ctl = [0.0_f32, 1.0, 3.2, 0.0001, 0.75, 0.75, 0.0, 0.5];
+        for (idx, val) in ctl.iter_mut().enumerate() {
+            connect_port_svnr(handle, (idx + 4) as libc::c_ulong, val as *mut f32);
+        }
+
+        let mut in_l = [0.0_f32; 128];
+        let mut in_r = [0.0_f32; 128];
+        let mut out_l = [0.0_f32; 128];
+        let mut out_r = [0.0_f32; 128];
+        connect_port_svnr(handle, 0, in_l.as_mut_ptr());
+        connect_port_svnr(handle, 1, in_r.as_mut_ptr());
+        connect_port_svnr(handle, 2, out_l.as_mut_ptr());
+        connect_port_svnr(handle, 3, out_r.as_mut_ptr());
+
+        let mut seed = 987654321u32;
+        let mut next_noise = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            ((seed as f32) / (u32::MAX as f32) - 0.5) * 0.02
+        };
+
+        // 1. Learn stereo uncorrelated groove hiss for 3.2 seconds
+        for _ in 0..(48000 * 32 / 10 / 128) {
+            for i in 0..128 {
+                in_l[i] = next_noise();
+                in_r[i] = next_noise();
+            }
+            run_svnr(handle, 128);
+        }
+        ctl[1] = 0.0; // finish learning
+        let _ = ctl;
+
+        // 2. Feed centered 1 kHz vocal tone (Mid) + out-of-phase Side hiss
+        let mut mid_in_sq = 0.0_f64;
+        let mut mid_out_sq = 0.0_f64;
+        let mut side_in_sq = 0.0_f64;
+        let mut side_out_sq = 0.0_f64;
+        let mut sample_idx = 0usize;
+        for blk in 0..120 {
+            for i in 0..128 {
+                let t = sample_idx as f32 / 48000.0;
+                let vocal = 0.25 * (2.0 * std::f32::consts::PI * 1000.0 * t).sin();
+                let v_hiss = next_noise();
+                in_l[i] = vocal + v_hiss;
+                in_r[i] = vocal - v_hiss; // pure vertical (L-R) groove noise
+                sample_idx += 1;
+            }
+            run_svnr(handle, 128);
+            if blk >= 30 {
+                for i in 0..128 {
+                    let mi = (in_l[i] + in_r[i]) * INV_SQRT2;
+                    let si = (in_l[i] - in_r[i]) * INV_SQRT2;
+                    let mo = (out_l[i] + out_r[i]) * INV_SQRT2;
+                    let so = (out_l[i] - out_r[i]) * INV_SQRT2;
+                    mid_in_sq += (mi * mi) as f64;
+                    mid_out_sq += (mo * mo) as f64;
+                    side_in_sq += (si * si) as f64;
+                    side_out_sq += (so * so) as f64;
+                }
+            }
+        }
+
+        let mid_loss_db = 10.0 * (mid_out_sq / mid_in_sq).log10();
+        let side_drop_db = 10.0 * (side_in_sq / side_out_sq.max(1e-18)).log10();
+        cleanup_svnr(handle);
+
+        assert!(
+            mid_loss_db.abs() < 0.5,
+            "Centered Mid vocal should stay within 0.5 dB, got {:.2} dB",
+            mid_loss_db
+        );
+        assert!(
+            side_drop_db > 12.0,
+            "Vertical Side hiss should drop >12 dB, got {:.2} dB",
+            side_drop_db
         );
     }
 }
