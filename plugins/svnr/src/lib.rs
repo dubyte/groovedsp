@@ -47,7 +47,7 @@ const INV_SQRT2: f32 = std::f32::consts::FRAC_1_SQRT_2;
 // At 48kHz and 512-sample hop size, 1 frame ≈ 10.67ms.
 // Plugin version — embedded in LADSPA label for runtime identification.
 // Bump when verified changes are deployed. Matches Cargo.toml major.minor.
-const VERSION: &str = "2.3.0";
+const VERSION: &str = "2.3.1";
 // ============================================================================
 const MCRA_HALF_WINDOW: usize = 188;
 
@@ -2411,7 +2411,7 @@ pub extern "C" fn ladspa_descriptor(index: libc::c_ulong) -> *const LADSPA_Descr
         unique_id: 1989,
         label: c"svnr".as_ptr(),
         properties: LADSPA_PROPERTY_REALTIME,
-        name: c"Surface Vinyl Noise Reduction (SVNR) v2.3.0".as_ptr(),
+        name: c"Surface Vinyl Noise Reduction (SVNR) v2.3.1".as_ptr(),
         maker: c"Groove DSP Team".as_ptr(),
         copyright: c"Copyright (c) 2026, GPLv3".as_ptr(),
         port_count: 12,

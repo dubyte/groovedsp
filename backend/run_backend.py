@@ -5,23 +5,30 @@ import time
 import signal
 import json
 
-# Attempt to load carla_backend globally first (if installed via apt/system)
+APP_ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+
+# Attempt to load carla_backend globally first, then check bundled and standard install locations
 try:
     from carla_backend import *
 except ImportError:
-    # Fallback to checking CARLA_FRONTEND_PATH environment variable for source builds
-    CARLA_FRONTEND_PATH = os.environ.get("CARLA_FRONTEND_PATH")
-    if CARLA_FRONTEND_PATH and os.path.isdir(CARLA_FRONTEND_PATH):
-        sys.path.append(CARLA_FRONTEND_PATH)
-        try:
-            from carla_backend import *
-        except ImportError:
-            print(f"Error: Could not import 'carla_backend' from {CARLA_FRONTEND_PATH}")
-            sys.exit(1)
+    _candidates = [
+        os.environ.get("CARLA_FRONTEND_PATH"),
+        os.path.join(APP_ROOT, "frontend"),
+        "/usr/local/share/carla/frontend",
+        "/usr/share/carla",
+        os.path.expanduser("~/Downloads/builds/Carla/source/frontend"),
+    ]
+    for _cand in _candidates:
+        if _cand and os.path.isdir(_cand):
+            sys.path.insert(0, _cand)
+            try:
+                from carla_backend import *
+            except ImportError:
+                sys.path.pop(0)
+            else:
+                break
     else:
-        print("Error: 'carla_backend' Python module not found.")
-        print("If you compiled Carla from source, please set the CARLA_FRONTEND_PATH")
-        print("environment variable to point to the 'source/frontend' directory.")
+        print("Error: 'carla_backend' Python module not found in standard or CARLA_FRONTEND_PATH locations.")
         sys.exit(1)
 
 HOME_DIR = os.path.expanduser("~")
@@ -63,12 +70,14 @@ def main():
     except Exception as e:
         print(f"Warning: could not remove last_mode file: {e}")
 
-    # Initialize standalone host — try bundled path first, fall back to system path
-    bundled_lib = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib", "libcarla_standalone2.so")
-    if os.path.exists(bundled_lib):
-        carla_lib = bundled_lib
-    else:
-        carla_lib = "/usr/local/lib/carla/libcarla_standalone2.so"
+    # Initialize standalone host — try bundled path first, then standard system/source locations
+    _lib_candidates = [
+        os.path.join(APP_ROOT, "lib", "libcarla_standalone2.so"),
+        "/usr/local/lib/carla/libcarla_standalone2.so",
+        "/usr/lib/carla/libcarla_standalone2.so",
+        "/usr/lib/aarch64-linux-gnu/carla/libcarla_standalone2.so",
+    ]
+    carla_lib = next((p for p in _lib_candidates if os.path.exists(p)), _lib_candidates[1])
     host = CarlaHostDLL(carla_lib, False)
 
     # Read configuration for plugin selection
